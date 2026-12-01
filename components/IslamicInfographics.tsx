@@ -1,0 +1,455 @@
+import React, { useState, useEffect } from 'react';
+import { BarChart3, PieChart, ChevronLeft, Calendar, Zap, Target, TrendingUp, Award, Check, BookOpen } from './Icons';
+
+interface IslamicInfographicsProps {
+    onBack: () => void;
+}
+
+const safeParseJson = <T,>(raw: string | null, fallback: T): T => {
+    if (!raw) return fallback;
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed ?? fallback;
+    } catch {
+        return fallback;
+    }
+};
+
+const StatCard = ({
+    title,
+    value,
+    subtext,
+    icon: Icon,
+    tone = 'emerald'
+}: {
+    title: string;
+    value: string | number;
+    subtext: string;
+    icon: any;
+    tone?: 'emerald' | 'gold';
+}) => (
+    <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-4 rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow flex items-start justify-between gap-2">
+        <div className="min-w-0">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1 truncate">{title}</p>
+            <h3 className="font-display text-2xl font-medium text-slate-900 dark:text-slate-50 mb-0.5 tabular-nums">
+                {value}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{subtext}</p>
+        </div>
+        <div
+            className={`w-10 h-10 rounded-[7px] flex items-center justify-center shrink-0 ${
+                tone === 'gold'
+                    ? 'bg-gold-500/15 text-gold-500 dark:text-gold-400'
+                    : 'bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400'
+            }`}
+        >
+            <Icon size={19} />
+        </div>
+    </div>
+);
+
+const PrayerHeatmap = () => {
+    const [days, setDays] = useState<{ date: string; count: number; opacity: string }[]>([]);
+    const [selectedIdx, setSelectedIdx] = useState<number>(27);
+
+    useEffect(() => {
+        const tempDays = [];
+        for (let i = 27; i >= 0; i--) {
+            const d = new Date();
+            d.setDate(d.getDate() - i);
+            const dateStr = d.toDateString();
+
+            let completedList: unknown[] = [];
+            try {
+                const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
+                const parsed = safeParseJson<unknown>(saved, []);
+                if (Array.isArray(parsed)) completedList = parsed;
+            } catch {
+                completedList = [];
+            }
+            const count = completedList.length;
+
+            let opacity = "opacity-15";
+            if (count === 1) opacity = "opacity-35";
+            if (count === 2) opacity = "opacity-55";
+            if (count === 3) opacity = "opacity-75";
+            if (count === 4) opacity = "opacity-90";
+            if (count === 5) opacity = "opacity-100";
+
+            tempDays.push({
+                date: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }),
+                count,
+                opacity
+            });
+        }
+        setDays(tempDays);
+        setSelectedIdx(Math.max(0, tempDays.length - 1));
+    }, []);
+
+    const activeDay = days[selectedIdx];
+
+    return (
+        <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-5 rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow">
+            <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[7px] flex items-center justify-center shrink-0">
+                        <Calendar size={18} />
+                    </div>
+                    <h3 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">
+                        Son 28 Gün İbadet Yoğunluğu
+                    </h3>
+                </div>
+                {activeDay && (
+                    <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+                        {activeDay.date} · {activeDay.count}/5
+                    </span>
+                )}
+            </div>
+
+            <div className="grid grid-cols-7 gap-2">
+                {days.map((day, idx) => {
+                    const isSelected = idx === selectedIdx;
+                    return (
+                        <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setSelectedIdx(idx)}
+                            aria-label={`${day.date}: ${day.count} vakit`}
+                            className={`w-full aspect-square rounded-lg p-0.5 transition-all ${
+                                isSelected
+                                    ? 'ring-2 ring-emerald-700 dark:ring-emerald-400 ring-offset-1 ring-offset-warm-50 dark:ring-offset-slate-900'
+                                    : ''
+                            }`}
+                        >
+                            <div
+                                className={`w-full h-full rounded-[6px] bg-emerald-600 dark:bg-emerald-500 transition-opacity ${day.opacity}`}
+                            />
+                        </button>
+                    );
+                })}
+            </div>
+            <div className="flex justify-between items-center mt-3 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Az</span>
+                <div className="flex gap-1">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-emerald-600/20" />
+                    <div className="w-2.5 h-2.5 rounded-sm bg-emerald-600/45" />
+                    <div className="w-2.5 h-2.5 rounded-sm bg-emerald-600/75" />
+                    <div className="w-2.5 h-2.5 rounded-sm bg-emerald-600" />
+                </div>
+                <span>Çok</span>
+            </div>
+        </div>
+    );
+};
+
+const MonthlyPrayerChart = () => {
+    const [data, setData] = useState<{ day: string; count: number; fullDate: string }[]>([]);
+    const [selectedIdx, setSelectedIdx] = useState<number>(29);
+
+    useEffect(() => {
+        const last30Days = Array.from({ length: 30 }, (_, i) => {
+            const d = new Date();
+            d.setDate(d.getDate() - (29 - i));
+            const dateStr = d.toDateString();
+            let completedList: unknown[] = [];
+            try {
+                const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
+                const parsed = safeParseJson<unknown>(saved, []);
+                if (Array.isArray(parsed)) completedList = parsed;
+            } catch {
+                completedList = [];
+            }
+
+            return {
+                day: d.getDate().toString(),
+                count: completedList.length,
+                fullDate: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' })
+            };
+        });
+
+        setData(last30Days);
+        setSelectedIdx(Math.max(0, last30Days.length - 1));
+    }, []);
+
+    const selectedDay = data[selectedIdx];
+
+    return (
+        <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-5 rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow">
+            <div className="flex items-center justify-between gap-2 mb-5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[7px] flex items-center justify-center shrink-0">
+                        <BarChart3 size={18} />
+                    </div>
+                    <h3 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">Aylık Performans</h3>
+                </div>
+                {selectedDay && (
+                    <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+                        {selectedDay.fullDate} · {selectedDay.count}/5
+                    </span>
+                )}
+            </div>
+
+            <div className="flex items-end justify-between h-32 gap-[3px] pb-5">
+                {data.map((item, idx) => {
+                    const heightPercent = (item.count / 5) * 100;
+                    const isToday = idx === 29;
+                    const isSelected = idx === selectedIdx;
+
+                    return (
+                        <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setSelectedIdx(idx)}
+                            aria-label={`${item.fullDate}: ${item.count} vakit`}
+                            className="flex-1 flex flex-col items-center relative h-full focus:outline-none"
+                        >
+                            <div
+                                className={`w-full bg-warm-100 dark:bg-slate-800 rounded-t-sm relative h-full flex items-end overflow-hidden transition-all ${
+                                    isSelected ? 'ring-1 ring-emerald-600 dark:ring-emerald-400' : ''
+                                }`}
+                            >
+                                <div
+                                    className={`w-full rounded-t-sm transition-all duration-500 ${
+                                        isSelected || isToday
+                                            ? 'bg-emerald-600 dark:bg-emerald-400'
+                                            : 'bg-emerald-500/45 dark:bg-emerald-500/40'
+                                    }`}
+                                    style={{ height: `${Math.max(6, heightPercent)}%` }}
+                                />
+                            </div>
+
+                            {(idx % 5 === 0 || isToday) && (
+                                <span
+                                    className={`text-[9px] mt-1 font-mono font-semibold absolute top-full tabular-nums ${
+                                        isSelected || isToday
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : 'text-slate-400 dark:text-slate-500'
+                                    }`}
+                                >
+                                    {item.day}
+                                </span>
+                            )}
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+};
+
+const KazaPieChart = () => {
+    const [kazaData, setKazaData] = useState<{ label: string; count: number; color: string }[]>([]);
+    const [totalKaza, setTotalKaza] = useState(0);
+
+    useEffect(() => {
+        const defaultCounts = { sabah: 0, ogle: 0, ikindi: 0, aksam: 0, yatsi: 0, vitir: 0 };
+        let counts = defaultCounts;
+        try {
+            const saved = localStorage.getItem('kaza_counts');
+            const parsed = safeParseJson<Partial<typeof defaultCounts>>(saved, defaultCounts);
+            counts = { ...defaultCounts, ...parsed };
+        } catch {
+            counts = defaultCounts;
+        }
+
+        const data = [
+            { label: 'Sabah', count: counts.sabah || 0, color: '#556847' },
+            { label: 'Öğle', count: counts.ogle || 0, color: '#778D66' },
+            { label: 'İkindi', count: counts.ikindi || 0, color: '#A48A51' },
+            { label: 'Akşam', count: counts.aksam || 0, color: '#CEB57E' },
+            { label: 'Yatsı', count: counts.yatsi || 0, color: '#615F58' },
+            { label: 'Vitir', count: counts.vitir || 0, color: '#8E8A81' }
+        ];
+
+        setKazaData(data);
+        setTotalKaza(data.reduce((acc, curr) => acc + curr.count, 0));
+    }, []);
+
+    let cumulativePercent = 0;
+    const getCoordinatesForPercent = (percent: number) => {
+        const x = Math.cos(2 * Math.PI * percent);
+        const y = Math.sin(2 * Math.PI * percent);
+        return [x, y];
+    };
+
+    return (
+        <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-5 rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow">
+            <div className="flex items-center gap-2.5 mb-5">
+                <div className="w-9 h-9 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[7px] flex items-center justify-center">
+                    <PieChart size={18} />
+                </div>
+                <h3 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm">Kaza Borcu Dağılımı</h3>
+            </div>
+
+            <div className="flex items-center gap-5">
+                <div className="relative w-28 h-28 shrink-0">
+                    {totalKaza === 0 ? (
+                        <div className="w-full h-full rounded-full border-4 border-warm-100 dark:border-slate-800 flex items-center justify-center bg-warm-100/50 dark:bg-slate-800/40">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Borç Yok</span>
+                        </div>
+                    ) : (
+                        <svg viewBox="-1 -1 2 2" className="transform -rotate-90 w-full h-full">
+                            {kazaData.map((slice, i) => {
+                                if (slice.count === 0) return null;
+                                const start = cumulativePercent;
+                                const slicePercent = slice.count / totalKaza;
+                                cumulativePercent += slicePercent;
+                                const end = cumulativePercent;
+
+                                const [startX, startY] = getCoordinatesForPercent(start);
+                                const [endX, endY] = getCoordinatesForPercent(end);
+                                const largeArcFlag = slicePercent > 0.5 ? 1 : 0;
+
+                                if (slicePercent === 1) {
+                                    return <circle key={i} cx="0" cy="0" r="0.8" fill="transparent" stroke={slice.color} strokeWidth="0.3" />;
+                                }
+
+                                return (
+                                    <path
+                                        key={i}
+                                        fill="none"
+                                        stroke={slice.color}
+                                        strokeWidth="0.3"
+                                        d={`M ${startX * 0.8} ${startY * 0.8} A 0.8 0.8 0 ${largeArcFlag} 1 ${endX * 0.8} ${endY * 0.8}`}
+                                    />
+                                );
+                            })}
+                        </svg>
+                    )}
+                    {totalKaza > 0 && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none tabular-nums">
+                            <span className="text-lg font-bold text-slate-900 dark:text-slate-50 leading-none">{totalKaza}</span>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">Vakit</span>
+                        </div>
+                    )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 w-full">
+                    {kazaData.map((item, idx) => (
+                        <div key={idx} className="flex items-center justify-between text-xs tabular-nums">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                                <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                                <span className="text-slate-500 dark:text-slate-400 font-medium truncate">{item.label}</span>
+                            </div>
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">{item.count}</span>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack }) => {
+    const [stats, setStats] = useState({
+        streak: 0,
+        totalZikir: 0,
+        totalPrayers: 0,
+        pagesRead: 0,
+        xp: 0,
+        level: 1
+    });
+
+    useEffect(() => {
+        try {
+            const savedStats = localStorage.getItem('user_stats');
+            if (savedStats) {
+                const parsed = safeParseJson<Partial<typeof stats>>(savedStats, {});
+                setStats((prev) => ({
+                    streak: typeof parsed.streak === 'number' ? parsed.streak : prev.streak,
+                    totalZikir: typeof parsed.totalZikir === 'number' ? parsed.totalZikir : prev.totalZikir,
+                    totalPrayers: typeof parsed.totalPrayers === 'number' ? parsed.totalPrayers : prev.totalPrayers,
+                    pagesRead: typeof parsed.pagesRead === 'number' ? parsed.pagesRead : prev.pagesRead,
+                    xp: typeof parsed.xp === 'number' ? parsed.xp : prev.xp,
+                    level: typeof parsed.level === 'number' ? parsed.level : prev.level,
+                }));
+            }
+        } catch {
+            // Storage unavailable
+        }
+    }, []);
+
+    return (
+        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+            {/* Header */}
+            <header
+                className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
+                style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
+            >
+                <button
+                    onClick={onBack}
+                    aria-label="Geri"
+                    className="min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all shrink-0"
+                >
+                    <ChevronLeft size={20} />
+                </button>
+                <div className="text-center truncate flex-1 px-2">
+                    <h2 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 leading-tight truncate">
+                        İstatistikler
+                    </h2>
+                </div>
+                <div className="w-11 shrink-0" />
+            </header>
+
+            <div className="flex-1 overflow-y-auto no-scrollbar p-4 pb-10 space-y-4">
+                {/* Summary Cards */}
+                <div className="grid grid-cols-2 gap-3">
+                    <StatCard
+                        title="Günlük Seri"
+                        value={stats.streak}
+                        subtext="Gün Aralıksız"
+                        icon={TrendingUp}
+                        tone="emerald"
+                    />
+                    <StatCard
+                        title="Toplam Zikir"
+                        value={stats.totalZikir}
+                        subtext="Adet Tesbihat"
+                        icon={Target}
+                        tone="gold"
+                    />
+                    <StatCard
+                        title="Kılınan Vakit"
+                        value={stats.totalPrayers}
+                        subtext="İşaretli Namaz"
+                        icon={Check}
+                        tone="emerald"
+                    />
+                    <StatCard
+                        title="Okunan Sayfa"
+                        value={stats.pagesRead}
+                        subtext="Kur'an Okuma"
+                        icon={BookOpen}
+                        tone="gold"
+                    />
+                </div>
+
+                <div className="bg-slate-900 rounded-[10px] p-5 text-white border border-limestone-200/10 arch-soft-shadow flex items-center justify-between">
+                    <div>
+                        <p className="text-xs font-medium text-emerald-400 flex items-center gap-1.5">
+                            <Award size={14} /> Manevi Seviye
+                        </p>
+                        <h3 className="font-display text-2xl font-medium mt-1 tabular-nums">{stats.level}. Seviye</h3>
+                        <p className="text-xs text-slate-400 mt-0.5 tabular-nums">Toplam {stats.xp} XP</p>
+                    </div>
+                    <div className="w-12 h-12 bg-slate-800 rounded-[8px] flex items-center justify-center border border-slate-700 text-gold-400">
+                        <Zap size={22} />
+                    </div>
+                </div>
+
+                <PrayerHeatmap />
+                <MonthlyPrayerChart />
+                <KazaPieChart />
+
+                <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-5 rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow text-center">
+                    <p className="font-display text-slate-800 dark:text-slate-200 text-base italic leading-relaxed mb-1.5">
+                        &ldquo;İki günü eşit olan ziyandadır.&rdquo;
+                    </p>
+                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                        Hadis-i Şerif
+                    </p>
+                </div>
+            </div>
+        </div>
+    );
+};

@@ -1,0 +1,10 @@
+{
+  "name": "Mümin Rehberi - İslami Yaşam Asistanı",
+  "description": "Namaz vakitleri, Zikirmatik, Kur'an-ı Kerim, Hadisler ve Yapay Zeka destekli İslami yaşam asistanı.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

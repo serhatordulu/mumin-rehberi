@@ -1,0 +1,687 @@
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { AppTab, ThemeMode, Coordinates, LocationState, SavedLocationEntry, LocationIssueReason } from '../types';
+import { TURKEY_CITIES, City, normalizeTurkishSearch, findNearestCity } from '../data/turkey_data';
+import { fetchDiyanetDistricts } from '../services/prayerService';
+import { useKeyboardViewport } from '../hooks/useKeyboardViewport';
+
+export interface OpenLocationPickerOptions {
+    reason?: LocationIssueReason | null;
+    subtitle?: string;
+    highlightSearch?: boolean;
+}
+
+interface AppContextType {
+    activeTab: AppTab;
+    setActiveTab: (tab: AppTab) => void;
+    showMenu: boolean;
+    setShowMenu: (show: boolean) => void;
+    themeMode: ThemeMode;
+    setThemeMode: (mode: ThemeMode) => void;
+    isOnline: boolean;
+    isKeyboardOpen: boolean;
+    location: LocationState;
+    recentLocations: SavedLocationEntry[];
+    refreshLocation: () => void;
+    setManualLocation: (city: City, district: string, diyanetDistrictId?: string) => Promise<boolean>;
+    selectRecentLocation: (entry: SavedLocationEntry) => void;
+    locationPickerOpen: boolean;
+    locationIssueReason: LocationIssueReason | null;
+    locationPickerSubtitle: string;
+    locationPickerHighlightSearch: boolean;
+    openLocationPicker: (options?: OpenLocationPickerOptions) => void;
+    closeLocationPicker: () => void;
+    vibrationEnabled: boolean;
+    setVibrationEnabled: (enabled: boolean) => void;
+    registerBackHandler: (id: string, handler: () => boolean) => () => void;
+    triggerBackHandler: () => boolean;
+}
+
+const RECENT_LOCATIONS_KEY = 'recent_locations_v1';
+const USER_LOCATION_KEY = 'user_location';
+const DEFAULT_ISTANBUL_CITY_ID = '539';
+const DEFAULT_ISTANBUL_DISTRICT_ID = '9541';
+
+const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const findCityByName = (rawName: string): City | undefined => {
+    const normalized = normalizeTurkishSearch(rawName);
+    if (!normalized) return undefined;
+    return TURKEY_CITIES.find((c) => {
+        const cNorm = normalizeTurkishSearch(c.name);
+        return cNorm === normalized || normalized.includes(cNorm) || cNorm.includes(normalized);
+    });
+};
+
+const isWithinTurkeyBounds = (lat: number, lon: number) =>
+    lat >= 35.8 && lat <= 42.2 && lon >= 25.6 && lon <= 44.9;
+
+const DEFAULT_LOCATION_SUBTITLE = 'Resmi Diyanet il ve ilçe seçin';
+
+const mapGeolocationError = (err?: GeolocationPositionError | null): { reason: LocationIssueReason; message: string } => {
+    if (!err) {
+        return {
+            reason: 'position_unavailable',
+            message: 'Cihaz konumu alınamadı. Doğru vakit ve kıble için şehrinizi manuel seçebilirsiniz.'
+        };
+    }
+    if (err.code === 1) {
+        return {
+            reason: 'permission_denied',
+            message: 'Konum izni reddedildi. Şehrinizi aşağıdan seçerek devam edebilirsiniz.'
+        };
+    }
+    if (err.code === 3) {
+        return {
+            reason: 'timeout',
+            message: 'Konum isteği zaman aşımına uğradı. Şehrinizi manuel olarak seçebilirsiniz.'
+        };
+    }
+    return {
+        reason: 'position_unavailable',
+        message: 'Cihaz konum servisi kapalı veya GPS sinyali alınamıyor. Şehrinizi seçebilirsiniz.'
+    };
+};
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+    // --- STATE ---
+    const [activeTab, setActiveTab] = useState<AppTab>(AppTab.HOME);
+    const [showMenu, setShowMenu] = useState(false);
+    const [isOnline, setIsOnline] = useState(navigator.onLine);
+    const isKeyboardOpen = useKeyboardViewport();
+    const backHandlersRef = useRef<Array<{ id: string; handler: () => boolean }>>([]);
+
+    const registerBackHandler = useCallback((id: string, handler: () => boolean) => {
+        backHandlersRef.current = [
+            ...backHandlersRef.current.filter((item) => item.id !== id),
+            { id, handler }
+        ];
+        return () => {
+            backHandlersRef.current = backHandlersRef.current.filter((item) => item.id !== id);
+        };
+    }, []);
+
+    const triggerBackHandler = useCallback(() => {
+        const list = [...backHandlersRef.current].reverse();
+        for (const item of list) {
+            try {
+                if (item.handler()) {
+                    return true;
+                }
+            } catch {
+                // Ignore handler error
+            }
+        }
+        return false;
+    }, []);
+
+    // Vibration State
+    const [vibrationEnabled, setVibrationEnabledState] = useState<boolean>(() => {
+        if (typeof window !== 'undefined') {
+            try {
+                const saved = localStorage.getItem('vibration_enabled');
+                return saved !== 'false';
+            } catch {
+                return true;
+            }
+        }
+        return true;
+    });
+
+    const setVibrationEnabled = (enabled: boolean) => {
+        setVibrationEnabledState(enabled);
+        try {
+            localStorage.setItem('vibration_enabled', enabled.toString());
+        } catch {
+            // Storage unavailable
+        }
+    };
+
+    // Theme State
+    const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
+        if (typeof window !== 'undefined') {
+            try {
+                const saved = localStorage.getItem('theme_mode');
+                if (saved === 'light' || saved === 'dark' || saved === 'system' || saved === 'dynamic') return saved as ThemeMode;
+            } catch {
+                return 'system';
+            }
+        }
+        return 'system';
+    });
+
+    // Recent Locations State (max 5)
+    const [recentLocations, setRecentLocations] = useState<SavedLocationEntry[]>(() => {
+        if (typeof window === 'undefined') return [];
+        try {
+            const raw = localStorage.getItem(RECENT_LOCATIONS_KEY);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed.slice(0, 5) : [];
+        } catch {
+            return [];
+        }
+    });
+
+    const pushRecentLocation = useCallback((entry: SavedLocationEntry) => {
+        setRecentLocations((prev) => {
+            const entryKey = entry.diyanetDistrictId || normalizeTurkishSearch(entry.name);
+            const filtered = prev.filter((item) => {
+                const itemKey = item.diyanetDistrictId || normalizeTurkishSearch(item.name);
+                return itemKey !== entryKey;
+            });
+            const next = [{ ...entry, updatedAt: Date.now() }, ...filtered].slice(0, 5);
+            try {
+                localStorage.setItem(RECENT_LOCATIONS_KEY, JSON.stringify(next));
+            } catch {
+                // Storage quota unavailable
+            }
+            return next;
+        });
+    }, []);
+
+    // --- EFFECTS ---
+    useEffect(() => {
+        try {
+            localStorage.setItem('theme_mode', themeMode);
+        } catch {
+            // Storage unavailable
+        }
+        const root = window.document.documentElement;
+        const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+        const applyTheme = (isDark: boolean) => {
+            if (isDark) {
+                root.classList.add('dark');
+                document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#171916');
+            } else {
+                root.classList.remove('dark');
+                document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#E2DBD0');
+            }
+        };
+
+        if (themeMode === 'system') {
+            applyTheme(mediaQuery.matches);
+            const handler = (e: MediaQueryListEvent) => applyTheme(e.matches);
+            mediaQuery.addEventListener('change', handler);
+            return () => mediaQuery.removeEventListener('change', handler);
+        } else if (themeMode === 'dynamic') {
+            const hour = new Date().getHours();
+            applyTheme(hour >= 19 || hour < 6);
+            const interval = setInterval(() => {
+                const currentHour = new Date().getHours();
+                applyTheme(currentHour >= 19 || currentHour < 6);
+            }, 60000 * 60);
+            return () => clearInterval(interval);
+        } else {
+            applyTheme(themeMode === 'dark');
+        }
+    }, [themeMode]);
+
+    useEffect(() => {
+        const handleOnline = () => setIsOnline(true);
+        const handleOffline = () => setIsOnline(false);
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
+        return () => {
+            window.removeEventListener('online', handleOnline);
+            window.removeEventListener('offline', handleOffline);
+        };
+    }, []);
+
+    useEffect(() => {
+        const handleGlobalClick = (e: MouseEvent) => {
+            if (vibrationEnabled && navigator.vibrate) {
+                const target = e.target as HTMLElement;
+                const interactive = target.closest('button, a, [role="button"], input[type="submit"], input[type="button"]');
+                if (interactive) {
+                    navigator.vibrate(10);
+                }
+            }
+        };
+
+        window.addEventListener('click', handleGlobalClick, { capture: true });
+        return () => window.removeEventListener('click', handleGlobalClick, { capture: true });
+    }, [vibrationEnabled]);
+
+    // --- LOCATION LOGIC ---
+    const [location, setLocation] = useState<LocationState>({
+        name: "Konum Belirleniyor...",
+        coords: null,
+        loading: true,
+        error: null,
+        issue: null,
+        isFallback: false
+    });
+
+    const [locationPickerOpen, setLocationPickerOpen] = useState(false);
+    const [locationIssueReason, setLocationIssueReason] = useState<LocationIssueReason | null>(null);
+    const [locationPickerSubtitle, setLocationPickerSubtitle] = useState(DEFAULT_LOCATION_SUBTITLE);
+    const [locationPickerHighlightSearch, setLocationPickerHighlightSearch] = useState(false);
+
+    const openLocationPicker = useCallback((options?: OpenLocationPickerOptions) => {
+        const nextReason = options?.reason !== undefined ? options.reason : null;
+        setLocationIssueReason(nextReason);
+        setLocationPickerSubtitle(options?.subtitle || DEFAULT_LOCATION_SUBTITLE);
+        setLocationPickerHighlightSearch(Boolean(options?.highlightSearch || nextReason));
+        setLocationPickerOpen(true);
+    }, []);
+
+    const closeLocationPicker = useCallback(() => {
+        setLocationPickerOpen(false);
+        setLocationPickerHighlightSearch(false);
+        setLocationIssueReason(null);
+    }, []);
+
+    const resolveDiyanetIdsForCoords = async (
+        lat: number,
+        lon: number,
+        rawDistrict?: string,
+        rawProvince?: string
+    ): Promise<{
+        name: string;
+        city?: string;
+        district?: string;
+        diyanetCityId?: string;
+        diyanetDistrictId?: string;
+    }> => {
+        let matchedCity = rawProvince ? findCityByName(rawProvince) : undefined;
+        if (!matchedCity && isWithinTurkeyBounds(lat, lon)) {
+            matchedCity = findNearestCity(lat, lon);
+        }
+
+        if (!matchedCity) {
+            const fallbackLabel = rawDistrict && rawProvince
+                ? `${rawDistrict}, ${rawProvince}`
+                : rawProvince || rawDistrict || "Mevcut Konum";
+            return { name: fallbackLabel, city: rawProvince, district: rawDistrict };
+        }
+
+        const districts = await fetchDiyanetDistricts(matchedCity.diyanetCityId, matchedCity.name);
+        const normDistrict = normalizeTurkishSearch(rawDistrict || '');
+
+        let chosen = districts.find((d) => {
+            const dClean = normalizeTurkishSearch(d.name.replace('(Merkez)', ''));
+            return normDistrict && (dClean === normDistrict || dClean.includes(normDistrict) || normDistrict.includes(dClean));
+        });
+
+        if (!chosen) {
+            chosen = districts.find((d) => d.isCenter) || districts[0];
+        }
+
+        const cleanDistrict = chosen?.name || 'Merkez';
+        const displayName = chosen?.isCenter || cleanDistrict.includes('(Merkez)')
+            ? `${matchedCity.name} (Merkez)`
+            : `${cleanDistrict}, ${matchedCity.name}`;
+
+        return {
+            name: displayName,
+            city: matchedCity.name,
+            district: cleanDistrict,
+            diyanetCityId: matchedCity.diyanetCityId,
+            diyanetDistrictId: chosen?.id || undefined,
+        };
+    };
+
+    const getCityInfoFromCoords = async (lat: number, lon: number) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        try {
+            const response = await fetch(
+                `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10&accept-language=tr`,
+                { signal: controller.signal }
+            );
+            if (!response.ok) throw new Error('Geocoding failed');
+            const data = await response.json();
+            const address = data?.address || {};
+            const district = address.town || address.city_district || address.district || address.county || "";
+            const province = address.province || address.city || address.state || "";
+            const countryCode = address.country_code;
+
+            if (countryCode && countryCode !== 'tr') {
+                return {
+                    name: district && province ? `${district}, ${province}` : province || "Mevcut Konum",
+                    city: province,
+                    district,
+                };
+            }
+
+            return await resolveDiyanetIdsForCoords(lat, lon, district, province);
+        } catch {
+            if (isWithinTurkeyBounds(lat, lon)) {
+                return await resolveDiyanetIdsForCoords(lat, lon);
+            }
+            return { name: "Mevcut Konum" };
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    const saveAndApplyLocation = useCallback((nextLoc: LocationState, addToRecent = false) => {
+        setLocation(nextLoc);
+        try {
+            localStorage.setItem(USER_LOCATION_KEY, JSON.stringify({
+                name: nextLoc.name,
+                city: nextLoc.city,
+                district: nextLoc.district,
+                diyanetCityId: nextLoc.diyanetCityId,
+                diyanetDistrictId: nextLoc.diyanetDistrictId,
+                coords: nextLoc.coords,
+            }));
+        } catch {
+            // Storage unavailable
+        }
+        if (addToRecent && nextLoc.coords && nextLoc.city && nextLoc.district) {
+            pushRecentLocation({
+                name: nextLoc.name,
+                city: nextLoc.city,
+                district: nextLoc.district,
+                diyanetCityId: nextLoc.diyanetCityId,
+                diyanetDistrictId: nextLoc.diyanetDistrictId,
+                coords: nextLoc.coords,
+            });
+        }
+    }, [pushRecentLocation]);
+
+    const handleLocationFailure = useCallback((
+        reason: LocationIssueReason,
+        message: string,
+        isInitialLoad: boolean
+    ) => {
+        if (isInitialLoad) {
+            const defaultCoords = { latitude: 41.0082, longitude: 28.9784 };
+            setLocation({
+                name: "İstanbul (Merkez)",
+                city: "İstanbul",
+                district: "İstanbul (Merkez)",
+                diyanetCityId: DEFAULT_ISTANBUL_CITY_ID,
+                diyanetDistrictId: DEFAULT_ISTANBUL_DISTRICT_ID,
+                coords: defaultCoords,
+                loading: false,
+                error: message,
+                issue: reason,
+                isFallback: true
+            });
+        } else {
+            setLocation(prev => {
+                const hasCoords = Boolean(prev.coords);
+                return {
+                    ...prev,
+                    name: hasCoords ? prev.name : "İstanbul (Merkez)",
+                    city: hasCoords ? prev.city : "İstanbul",
+                    district: hasCoords ? prev.district : "İstanbul (Merkez)",
+                    diyanetCityId: hasCoords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
+                    diyanetDistrictId: hasCoords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
+                    coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
+                    loading: false,
+                    error: message,
+                    issue: reason,
+                    isFallback: !hasCoords || prev.isFallback
+                };
+            });
+        }
+
+        openLocationPicker({
+            reason,
+            subtitle: 'Otomatik konum alınamadı — il ve ilçenizi seçin',
+            highlightSearch: true
+        });
+    }, [openLocationPicker]);
+
+    const getUserLocation = useCallback(async (isInitialLoad = false) => {
+        setLocation(prev => ({
+            ...prev,
+            loading: true,
+            error: null,
+            issue: null,
+            name: isInitialLoad ? prev.name : "Konum Güncelleniyor..."
+        }));
+
+        if (!navigator.geolocation) {
+            handleLocationFailure(
+                'unsupported',
+                'Cihazınız konum özelliğini desteklemiyor. Şehrinizi aşağıdan seçebilirsiniz.',
+                isInitialLoad
+            );
+            return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+            async (position) => {
+                const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+                const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
+                saveAndApplyLocation({
+                    ...resolved,
+                    coords,
+                    loading: false,
+                    error: null,
+                    issue: null,
+                    isFallback: false
+                });
+                setLocationIssueReason(null);
+                setLocationPickerHighlightSearch(false);
+                setLocationPickerOpen(false);
+            },
+            (err) => {
+                const { reason, message } = mapGeolocationError(err);
+                handleLocationFailure(reason, message, isInitialLoad);
+            },
+            { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+        );
+    }, [saveAndApplyLocation, handleLocationFailure]);
+
+    const setManualLocation = async (city: City, district: string, diyanetDistrictId?: string) => {
+        setLocation(prev => ({ ...prev, loading: true, error: null }));
+
+        const cleanDistrict = district.replace(/\s*\(Merkez\)$/i, '').trim();
+        const isCenter = district === 'Merkez' || district.includes('(Merkez)') || normalizeTurkishSearch(cleanDistrict) === normalizeTurkishSearch(city.name);
+
+        let resolvedDistrictId = diyanetDistrictId;
+        if (!resolvedDistrictId && city.diyanetCityId) {
+            try {
+                const districts = await fetchDiyanetDistricts(city.diyanetCityId, city.name);
+                const centerFallback = districts.find((d) => d.isCenter) || districts[0];
+                const match = isCenter
+                    ? centerFallback
+                    : districts.find((d) => normalizeTurkishSearch(d.name.replace('(Merkez)', '')) === normalizeTurkishSearch(cleanDistrict)) || centerFallback;
+                resolvedDistrictId = match?.id || undefined;
+            } catch {
+                // Keep fallback
+            }
+        }
+
+        if (isCenter) {
+            const coords = { latitude: city.latitude, longitude: city.longitude };
+            const fullName = `${city.name} (Merkez)`;
+            saveAndApplyLocation({
+                name: fullName,
+                city: city.name,
+                district: fullName,
+                diyanetCityId: city.diyanetCityId,
+                diyanetDistrictId: resolvedDistrictId,
+                coords,
+                loading: false,
+                error: null,
+                issue: null,
+                isFallback: false
+            }, true);
+            setLocationIssueReason(null);
+            setLocationPickerHighlightSearch(false);
+            return true;
+        }
+
+        const query = `${cleanDistrict}, ${city.name}, Turkey`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        try {
+            const response = await fetch(
+                `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`,
+                { signal: controller.signal }
+            );
+            if (!response.ok) throw new Error('Geocoding failed');
+            const data = await response.json();
+            const parsedLat = Array.isArray(data) && data.length > 0 ? parseFloat(data[0].lat) : NaN;
+            const parsedLon = Array.isArray(data) && data.length > 0 ? parseFloat(data[0].lon) : NaN;
+            const coords = Number.isFinite(parsedLat) && Number.isFinite(parsedLon)
+                ? { latitude: parsedLat, longitude: parsedLon }
+                : { latitude: city.latitude, longitude: city.longitude };
+            const fullName = `${cleanDistrict}, ${city.name}`;
+            saveAndApplyLocation({
+                name: fullName,
+                city: city.name,
+                district: cleanDistrict,
+                diyanetCityId: city.diyanetCityId,
+                diyanetDistrictId: resolvedDistrictId,
+                coords,
+                loading: false,
+                error: null,
+                issue: null,
+                isFallback: false
+            }, true);
+            setLocationIssueReason(null);
+            setLocationPickerHighlightSearch(false);
+            return true;
+        } catch {
+            const fallbackCoords = { latitude: city.latitude, longitude: city.longitude };
+            const fullName = `${cleanDistrict}, ${city.name}`;
+            saveAndApplyLocation({
+                name: fullName,
+                city: city.name,
+                district: cleanDistrict,
+                diyanetCityId: city.diyanetCityId,
+                diyanetDistrictId: resolvedDistrictId,
+                coords: fallbackCoords,
+                loading: false,
+                error: null,
+                issue: null,
+                isFallback: false
+            }, true);
+            setLocationIssueReason(null);
+            setLocationPickerHighlightSearch(false);
+            return true;
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    const selectRecentLocation = (entry: SavedLocationEntry) => {
+        saveAndApplyLocation({
+            name: entry.name,
+            city: entry.city,
+            district: entry.district,
+            diyanetCityId: entry.diyanetCityId,
+            diyanetDistrictId: entry.diyanetDistrictId,
+            coords: entry.coords,
+            loading: false,
+            error: null,
+            issue: null,
+            isFallback: false
+        }, true);
+        setLocationIssueReason(null);
+        setLocationPickerHighlightSearch(false);
+
+        if (!entry.diyanetDistrictId && entry.coords) {
+            resolveDiyanetIdsForCoords(
+                entry.coords.latitude,
+                entry.coords.longitude,
+                entry.district,
+                entry.city
+            )
+                .then((resolved) => {
+                    if (resolved.diyanetDistrictId) {
+                        saveAndApplyLocation({
+                            ...resolved,
+                            coords: entry.coords,
+                            loading: false,
+                            error: null,
+                            issue: null,
+                            isFallback: false
+                        }, true);
+                    }
+                })
+                .catch(() => { /* Keep coordinate fallback */ });
+        }
+    };
+
+    useEffect(() => {
+        let savedLocation: string | null = null;
+        try {
+            savedLocation = localStorage.getItem(USER_LOCATION_KEY);
+        } catch {
+            savedLocation = null;
+        }
+        if (savedLocation) {
+            try {
+                const loc = JSON.parse(savedLocation);
+                setLocation({
+                    name: loc.name,
+                    city: loc.city,
+                    district: loc.district,
+                    diyanetCityId: loc.diyanetCityId,
+                    diyanetDistrictId: loc.diyanetDistrictId,
+                    coords: loc.coords,
+                    loading: false,
+                    error: null
+                });
+
+                // Eski sürümden kalan kayıtlarda diyanetDistrictId yoksa arka planda eşleştir
+                if (!loc.diyanetDistrictId && loc.coords) {
+                    const guessProvince = loc.city || (loc.name?.includes(',') ? loc.name.split(',')[1]?.trim() : loc.name?.replace(/\s*\(.*\)/, '').trim());
+                    const guessDistrict = loc.district || (loc.name?.includes(',') ? loc.name.split(',')[0]?.trim() : '');
+                    resolveDiyanetIdsForCoords(loc.coords.latitude, loc.coords.longitude, guessDistrict, guessProvince)
+                        .then((resolved) => {
+                            if (resolved.diyanetDistrictId) {
+                                saveAndApplyLocation({
+                                    ...resolved,
+                                    coords: loc.coords,
+                                    loading: false,
+                                    error: null
+                                });
+                            }
+                        })
+                        .catch(() => { /* Yedek Metot 13 çalışmaya devam eder */ });
+                }
+            } catch {
+                getUserLocation(true);
+            }
+        } else {
+            getUserLocation(true);
+        }
+    }, [getUserLocation, saveAndApplyLocation]);
+
+    const setThemeMode = (mode: ThemeMode) => setThemeModeState(mode);
+
+    return (
+        <AppContext.Provider value={{
+            activeTab, setActiveTab,
+            showMenu, setShowMenu,
+            themeMode, setThemeMode,
+            isOnline,
+            isKeyboardOpen,
+            location,
+            recentLocations,
+            refreshLocation: () => getUserLocation(false),
+            setManualLocation,
+            selectRecentLocation,
+            locationPickerOpen,
+            locationIssueReason,
+            locationPickerSubtitle,
+            locationPickerHighlightSearch,
+            openLocationPicker,
+            closeLocationPicker,
+            vibrationEnabled,
+            setVibrationEnabled,
+            registerBackHandler,
+            triggerBackHandler
+        }}>
+            {children}
+        </AppContext.Provider>
+    );
+};
+
+export const useApp = () => {
+    const context = useContext(AppContext);
+    if (context === undefined) {
+        throw new Error('useApp must be used within an AppProvider');
+    }
+    return context;
+};

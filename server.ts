@@ -1,0 +1,713 @@
+import express, { Request, Response, NextFunction } from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const GEMINI_MODEL = 'gemini-4-hydrogen';
+const MAX_QUESTION_LENGTH = 1500;
+const MAX_TOPIC_LENGTH = 60;
+const GOLD_CACHE_TTL_MS = 15 * 60 * 1000;
+
+interface IncomingHistoryItem {
+  role?: unknown;
+  text?: unknown;
+}
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+const rateLimitStore = new Map<string, RateLimitBucket>();
+
+let cachedGoldPrice: { price: number; source: string; updatedAt: number } | null = null;
+
+const ALLOWED_NATIVE_ORIGINS = new Set([
+  'https://localhost',
+  'capacitor://localhost',
+  'http://localhost',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+
+const getClientIp = (req: Request): string => {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket.remoteAddress || 'unknown';
+};
+
+const createRateLimiter = (scope: string, maxRequests: number, windowMs: number) => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    if (rateLimitStore.size > 500) {
+      for (const [key, bucket] of rateLimitStore.entries()) {
+        if (bucket.resetAt <= now) {
+          rateLimitStore.delete(key);
+        }
+      }
+    }
+
+    const bucketKey = `${scope}:${getClientIp(req)}`;
+    const current = rateLimitStore.get(bucketKey);
+
+    if (!current || current.resetAt <= now) {
+      rateLimitStore.set(bucketKey, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+
+    if (current.count >= maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'Çok fazla istek gönderildi. Lütfen kısa bir süre bekleyip tekrar deneyin.',
+      });
+      return;
+    }
+
+    current.count += 1;
+    next();
+  };
+};
+
+const getAI = (): GoogleGenAI | null => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'undefined') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+};
+
+const formatGeminiError = (error: unknown): { status: number; message: string; reason?: string } => {
+  const errObj = error as {
+    status?: unknown;
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    cause?: { code?: unknown; message?: unknown };
+  } | null;
+  const numericStatus =
+    typeof errObj?.status === 'number'
+      ? errObj.status
+      : typeof errObj?.code === 'number'
+        ? errObj.code
+        : undefined;
+  const causeCode = typeof errObj?.cause?.code === 'string' ? errObj.cause.code : undefined;
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    numericStatus === 401 ||
+    numericStatus === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  ) {
+    return {
+      status: numericStatus === 401 || numericStatus === 403 ? numericStatus : 403,
+      reason: 'auth',
+      message:
+        'API anahtarı doğrulanamadı. Lütfen Settings > Secrets panelinden geçerli bir Gemini API anahtarı kontrol edin.',
+    };
+  }
+
+  if (
+    numericStatus === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota_exceeded') ||
+    lower.includes('429')
+  ) {
+    return {
+      status: 429,
+      reason: 'quota',
+      message:
+        'Kullanım kotasına ulaşıldı. Lütfen biraz bekleyin veya Settings > Secrets panelinden anahtar kotanızı kontrol edin.',
+    };
+  }
+
+  if (numericStatus === 404 || lower.includes('not_found')) {
+    return {
+      status: 404,
+      reason: 'model_not_found',
+      message: 'Seçili yapay zeka modeli şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.',
+    };
+  }
+
+  if (numericStatus === 400 || lower.includes('invalid_argument')) {
+    return {
+      status: 400,
+      reason: 'invalid_argument',
+      message: 'İstek parametreleri geçersiz. Lütfen sorunuzu kısaltıp tekrar deneyin.',
+    };
+  }
+
+  if (
+    lower.includes('abort') ||
+    lower.includes('timeout') ||
+    causeCode === 'ETIMEDOUT' ||
+    causeCode === 'UND_ERR_CONNECT_TIMEOUT'
+  ) {
+    return {
+      status: 504,
+      reason: causeCode || 'timeout',
+      message: 'Yapay zeka servisi zaman aşımına uğradı. Lütfen tekrar deneyin.',
+    };
+  }
+
+  const isTransient =
+    numericStatus === 500 ||
+    numericStatus === 503 ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded');
+
+  if (isTransient) {
+    return {
+      status: 503,
+      reason: numericStatus ? `http_${numericStatus}` : 'unavailable',
+      message: 'Yapay zeka servisi şu anda yoğun. Lütfen birkaç saniye sonra tekrar deneyin.',
+    };
+  }
+
+  return {
+    status: 502,
+    reason: causeCode || (numericStatus ? `http_${numericStatus}` : (typeof errObj?.name === 'string' ? errObj.name : 'upstream_error')),
+    message: 'Dini asistan servisine şu anda ulaşılamıyor. Lütfen tekrar deneyin.',
+  };
+};
+
+const isRetryableGeminiError = (error: unknown): boolean => {
+  const formatted = formatGeminiError(error);
+  return formatted.status === 503 || formatted.status === 502;
+};
+
+const sleepWithAbort = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('Aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+const sanitizeTopic = (rawTopic: unknown): string | undefined => {
+  if (typeof rawTopic !== 'string') return undefined;
+  const cleaned = rawTopic
+    .replace(/[\r\n\t"'`\\<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_TOPIC_LENGTH);
+  return cleaned || undefined;
+};
+
+const buildSystemInstruction = (streaming: boolean, topic?: string): string => {
+  const topicNote = topic
+    ? `Kullanıcı şu konu başlığı altında soru sormaktadır: [${topic}]. Yanıtı bu konu bağlamına uygun şekilde odakla.\n`
+    : '';
+
+  if (streaming) {
+    return `Sen bilgili, nazik, samimi ve Ehl-i Sünnet hassasiyetine sahip bir İslami asistansın.
+${topicNote}Kurallar:
+1. Yanıtın Türkçe, akıcı, anlaşılır ve dengeli olsun; gereksiz uzunluktan kaçın.
+2. Gerektiğinde kısa başlıklar (**Başlık**) ve madde işaretleri (- ) kullanarak okunaklı yapı kur.
+3. İlgili ayet meali veya sahih hadis paylaşırken yanıtın sonunda mutlaka ayrı bir satırda "**Kaynak / Referans:** ..." biçiminde kısa kaynak belirt (sure/ayet numarası veya hadis kitabı).
+4. Fıkhî ihtilaflarda birleştirici ve mutedil bir üslup kullan; yalnızca dini ve ahlaki rehberlik konularında yanıt ver.`;
+  }
+
+  return `Sen bilgili, nazik ve Ehl-i Sünnet hassasiyetine sahip bir İslami asistansın.
+${topicNote}Kurallar:
+1. Cevabın kısa, net ve anlaşılır olsun (maksimum 3-4 cümle).
+2. Mümkünse "**Kaynak / Referans:** ..." satırıyla ayet veya hadis kaynağı belirt.
+3. Tartışmalı konularda birleştirici ol; yalnızca dini konularda cevap ver.`;
+};
+
+const buildConversationContents = (
+  question: string,
+  rawHistory: unknown
+): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> => {
+  const historyList = Array.isArray(rawHistory) ? (rawHistory as IncomingHistoryItem[]) : [];
+  const sanitizedHistory = historyList
+    .slice(-6)
+    .filter(
+      (item): item is { role: 'user' | 'model'; text: string } =>
+        (item?.role === 'user' || item?.role === 'model') &&
+        typeof item?.text === 'string' &&
+        item.text.trim().length > 0
+    )
+    .map((item) => ({
+      role: item.role,
+      parts: [{ text: item.text.trim().slice(0, 1400) }],
+    }));
+
+  return [
+    ...sanitizedHistory,
+    {
+      role: 'user',
+      parts: [{ text: question }],
+    },
+  ];
+};
+
+const parseTurkishNumber = (val: unknown): number => {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : 0;
+  }
+  if (typeof val !== 'string') return 0;
+
+  let v = val.replace(/[^0-9.,]/g, '').trim();
+  if (!v) return 0;
+
+  if (v.includes('.') && v.includes(',')) {
+    v = v.replace(/\./g, '').replace(',', '.');
+  } else if (v.includes(',')) {
+    v = v.replace(',', '.');
+  }
+
+  const parsed = parseFloat(v);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const isReasonableGoldPrice = (price: number): boolean =>
+  Number.isFinite(price) && price >= 100 && price <= 1000000;
+
+const fetchWithTimeout = async (url: string, timeoutMs = 6500): Promise<globalThis.Response> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'MuminRehberi/1.0',
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const fetchLiveGoldPriceFromVettedSources = async (): Promise<{
+  price: number;
+  source: string;
+} | null> => {
+  try {
+    const res = await fetchWithTimeout('https://finans.truncgil.com/today.json', 6500);
+    if (res.ok) {
+      const data = (await res.json()) as Record<string, Record<string, unknown>>;
+      const gold = data?.['Gram Altın'] || data?.['GRA'] || data?.['gram-altin'] || data?.['altin-gram'];
+      const rawPrice = gold?.['Satış'] ?? gold?.['Selling'] ?? gold?.['satis'];
+      const parsed = parseTurkishNumber(rawPrice);
+      if (isReasonableGoldPrice(parsed)) {
+        return { price: parsed, source: 'truncgil' };
+      }
+    }
+  } catch {
+    // Primary source unavailable, continue to fallback
+  }
+
+  try {
+    const res = await fetchWithTimeout('https://api.genelpara.com/embed/altin.json', 6500);
+    if (res.ok) {
+      const data = (await res.json()) as { GA?: { satis?: unknown } };
+      const parsed = parseTurkishNumber(data?.GA?.satis);
+      if (isReasonableGoldPrice(parsed)) {
+        return { price: parsed, source: 'genelpara' };
+      }
+    }
+  } catch {
+    // Fallback unavailable
+  }
+
+  return null;
+};
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use((req, res, next) => {
+    res.setHeader(
+      'Permissions-Policy',
+      'accelerometer=*, gyroscope=*, magnetometer=*, geolocation=*'
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+    const origin = req.headers.origin;
+    if (origin && ALLOWED_NATIVE_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  });
+
+  app.use(express.json({ limit: '64kb' }));
+
+  const geminiLimiter = createRateLimiter('gemini', 25, 60 * 1000);
+  const marketLimiter = createRateLimiter('market', 60, 60 * 1000);
+
+  app.get('/api/market/gold', marketLimiter, async (_req, res) => {
+    const now = Date.now();
+    if (cachedGoldPrice && now - cachedGoldPrice.updatedAt < GOLD_CACHE_TTL_MS) {
+      res.json({
+        price: cachedGoldPrice.price,
+        source: cachedGoldPrice.source,
+        updatedAt: cachedGoldPrice.updatedAt,
+        cached: true,
+      });
+      return;
+    }
+
+    const live = await fetchLiveGoldPriceFromVettedSources();
+    if (live) {
+      cachedGoldPrice = {
+        price: live.price,
+        source: live.source,
+        updatedAt: now,
+      };
+      res.json({
+        price: cachedGoldPrice.price,
+        source: cachedGoldPrice.source,
+        updatedAt: cachedGoldPrice.updatedAt,
+        cached: false,
+      });
+      return;
+    }
+
+    if (cachedGoldPrice) {
+      res.json({
+        price: cachedGoldPrice.price,
+        source: cachedGoldPrice.source,
+        updatedAt: cachedGoldPrice.updatedAt,
+        cached: true,
+      });
+      return;
+    }
+
+    res.status(503).json({
+      error: 'Canlı altın kuru şu anda alınamıyor. Lütfen manuel fiyat girin.',
+    });
+  });
+
+  app.post('/api/gemini/ask', geminiLimiter, async (req, res) => {
+    const rawQuestion = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+    const topic = sanitizeTopic(req.body?.topic);
+
+    if (!rawQuestion) {
+      res.status(400).json({ error: 'Lütfen geçerli bir soru girin.' });
+      return;
+    }
+    if (rawQuestion.length > MAX_QUESTION_LENGTH) {
+      res.status(400).json({
+        error: `Soru en fazla ${MAX_QUESTION_LENGTH} karakter olabilir.`,
+      });
+      return;
+    }
+
+    const ai = getAI();
+    if (!ai) {
+      res.status(500).json({
+        error:
+          'Sunucu API anahtarı yapılandırılmamış. Lütfen Settings > Secrets panelinden GEMINI_API_KEY değerini kontrol edin.',
+      });
+      return;
+    }
+
+    let clientClosed = false;
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        controller.abort('client_closed');
+      }
+    };
+    res.on('close', onClose);
+    const timeoutTimer = setTimeout(() => controller.abort('timeout'), 30000);
+
+    try {
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: buildConversationContents(rawQuestion, req.body?.history),
+        config: {
+          systemInstruction: buildSystemInstruction(false, topic),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          abortSignal: controller.signal,
+        },
+      });
+
+      const text = response.text?.trim();
+      if (!text) {
+        if (!clientClosed && !res.writableEnded) {
+          res.status(502).json({ error: 'Cevap alınamadı.' });
+        }
+        return;
+      }
+
+      if (!clientClosed && !res.writableEnded) {
+        res.json({ text });
+      }
+    } catch (error) {
+      if (clientClosed || controller.signal.reason === 'client_closed') {
+        return;
+      }
+      const formatted = formatGeminiError(error);
+      if (controller.signal.reason !== 'timeout') {
+        console.warn('Gemini ask warning:', formatted.reason || formatted.status);
+      }
+      if (!res.writableEnded) {
+        res.status(formatted.status).json({ error: formatted.message, reason: formatted.reason });
+      }
+    } finally {
+      clearTimeout(timeoutTimer);
+      res.off('close', onClose);
+    }
+  });
+
+  app.post('/api/gemini/stream', geminiLimiter, async (req, res) => {
+    const rawQuestion = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+    const topic = sanitizeTopic(req.body?.topic);
+
+    if (!rawQuestion) {
+      res.status(400).json({ error: 'Lütfen geçerli bir soru girin.' });
+      return;
+    }
+    if (rawQuestion.length > MAX_QUESTION_LENGTH) {
+      res.status(400).json({
+        error: `Soru en fazla ${MAX_QUESTION_LENGTH} karakter olabilir.`,
+      });
+      return;
+    }
+
+    const ai = getAI();
+    if (!ai) {
+      res.status(500).json({
+        error:
+          'Sunucu API anahtarı yapılandırılmamış. Lütfen Settings > Secrets panelinden GEMINI_API_KEY değerini kontrol edin.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    let clientClosed = false;
+    const clientController = new AbortController();
+    const streamAttemptController = new AbortController();
+    const onClientAbort = () => streamAttemptController.abort(clientController.signal.reason || 'client_closed');
+    clientController.signal.addEventListener('abort', onClientAbort, { once: true });
+
+    const onClose = () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        clientController.abort('client_closed');
+      }
+    };
+    res.on('close', onClose);
+
+    const overallTimeout = setTimeout(() => {
+      clientController.abort('timeout');
+    }, 45000);
+
+    const keepaliveInterval = setInterval(() => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 4000);
+
+    const conversationContents = buildConversationContents(rawQuestion, req.body?.history);
+    const systemInstruction = buildSystemInstruction(true, topic);
+    let emittedText = false;
+    let firstChunkTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      if (!emittedText && !clientClosed) {
+        streamAttemptController.abort('first_chunk_timeout');
+      }
+    }, 5500);
+
+    const runFallbackGenerate = async () => {
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (clientClosed || clientController.signal.aborted) return;
+        if (attempt > 0) {
+          await sleepWithAbort(900, clientController.signal);
+        }
+        try {
+          const fallbackResponse = await ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: conversationContents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              abortSignal: clientController.signal,
+            },
+          });
+          const fallbackText = fallbackResponse.text?.trim();
+          if (!clientClosed && !res.writableEnded) {
+            if (fallbackText) {
+              res.write(`data: ${JSON.stringify({ text: fallbackText })}\n\n`);
+            } else {
+              res.write(`data: ${JSON.stringify({ error: 'Yanıt üretilemedi. Lütfen tekrar deneyin.' })}\n\n`);
+            }
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (!isRetryableGeminiError(err) || attempt === 1) {
+            throw err;
+          }
+        }
+      }
+      if (lastErr) throw lastErr;
+    };
+
+    try {
+      const responseStream = await ai.models.generateContentStream({
+        model: GEMINI_MODEL,
+        contents: conversationContents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          abortSignal: streamAttemptController.signal,
+        },
+      });
+
+      for await (const chunk of responseStream) {
+        if (clientClosed) break;
+        if (chunk.text) {
+          if (!emittedText && firstChunkTimer) {
+            clearTimeout(firstChunkTimer);
+            firstChunkTimer = null;
+          }
+          emittedText = true;
+          res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+        }
+      }
+
+      if (firstChunkTimer) {
+        clearTimeout(firstChunkTimer);
+        firstChunkTimer = null;
+      }
+
+      if (!clientClosed && !res.writableEnded) {
+        if (!emittedText) {
+          await runFallbackGenerate();
+        } else {
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      }
+    } catch (error) {
+      if (firstChunkTimer) {
+        clearTimeout(firstChunkTimer);
+        firstChunkTimer = null;
+      }
+
+      if (clientClosed || clientController.signal.reason === 'client_closed') {
+        return;
+      }
+
+      const shouldFallbackOnTransient =
+        !emittedText &&
+        (streamAttemptController.signal.reason === 'first_chunk_timeout' || isRetryableGeminiError(error));
+
+      if (shouldFallbackOnTransient) {
+        try {
+          await sleepWithAbort(600, clientController.signal);
+          await runFallbackGenerate();
+          return;
+        } catch (fallbackErr) {
+          if (clientClosed || clientController.signal.reason === 'client_closed') {
+            return;
+          }
+          const formattedFallback = formatGeminiError(fallbackErr);
+          if (!res.writableEnded) {
+            res.write(`data: ${JSON.stringify({ error: formattedFallback.message, reason: formattedFallback.reason })}\n\n`);
+            res.end();
+          }
+          return;
+        }
+      }
+
+      const formatted = formatGeminiError(error);
+      if (clientController.signal.reason !== 'timeout') {
+        console.warn('Gemini stream warning:', formatted.reason || formatted.status);
+      }
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify({ error: formatted.message, reason: formatted.reason })}\n\n`);
+        res.end();
+      }
+    } finally {
+      if (firstChunkTimer) clearTimeout(firstChunkTimer);
+      clearInterval(keepaliveInterval);
+      clearTimeout(overallTimeout);
+      clientController.signal.removeEventListener('abort', onClientAbort);
+      res.off('close', onClose);
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer } = await import('vite');
+    const vite = await createServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

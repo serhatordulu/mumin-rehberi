@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="tr" class="theme-aydinlik">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#E2DBD0" />
+    <title>Mümin Rehberi - İslami Yaşam Asistanı</title>
+    <meta name="description" content="Namaz vakitleri, Zikirmatik, Kur'an-ı Kerim, Hadisler ve Yapay Zeka destekli İslami yaşam asistanı." />
+    <meta property="og:title" content="Mümin Rehberi - İslami Yaşam Asistanı" />
+    <meta property="og:description" content="Namaz vakitleri, Zikirmatik, Kur'an-ı Kerim, Hadisler ve Yapay Zeka destekli İslami yaşam asistanı." />
+
+    <!-- Process Polyfill -->
+    <script>
+      window.process = window.process || { env: { NODE_ENV: 'production' } };
+    </script>
+
+    <!-- Error Handler -->
+    <script>
+      window.onerror = function(msg, url, line) {
+        console.error("App Error:", msg, url, line);
+        return false;
+      };
+      window.addEventListener('unhandledrejection', function(event) {
+        var msg = event && event.reason && (event.reason.message || String(event.reason));
+        if (msg && msg.indexOf('WebSocket closed without opened') !== -1) {
+          event.preventDefault();
+          return;
+        }
+        console.error('Unhandled rejection:', event.reason);
+      });
+    </script>
+
+    <!-- Google Fonts: Fraunces (Display Serif), Plus Jakarta Sans (UI Sans), JetBrains Mono (Tabular Telemetry), Amiri (Classical Arabic) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+  <body class="bg-warm-200 dark:bg-slate-950 text-slate-900 dark:text-slate-50 antialiased">
+    <div id="root" class="h-full w-full relative z-10"></div>
+    <script type="module" src="./index.tsx"></script>
+  </body>
+</html>
