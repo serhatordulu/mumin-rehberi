@@ -4,9 +4,11 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import { SafeArea } from 'capacitor-plugin-safe-area';
 import { Capacitor } from '@capacitor/core';
 import { AppTab } from './types';
-import { WifiOff, RefreshCcw, Loader2, AppIcon } from './components/Icons';
+import { Loader2, AppIcon } from './components/Icons';
 import { NotificationService } from './services/notificationService';
 import { loadCustomDuas, syncCustomDuaReminders } from './services/duaReminderService';
+import { resyncSevenDayPrayerAlarms } from './services/prayerAlarmService';
+import { migrateAndEvictPrayerCaches } from './services/db';
 import { AdMobHandler } from './components/AdMobHandler';
 import { MainLayout } from './components/MainLayout';
 import { AppProvider, useApp } from './contexts/AppContext';
@@ -53,7 +55,7 @@ const AppContent: React.FC = () => {
       showMenu, setShowMenu,
       locationPickerOpen, closeLocationPicker,
       triggerBackHandler,
-      isOnline, location,
+      isOnline: _isOnline, location,
       themeMode
   } = useApp();
 
@@ -62,14 +64,48 @@ const AppContent: React.FC = () => {
       return !localStorage.getItem('has_seen_onboarding');
   });
 
-  // Hide native splash immediately & refresh scheduled notifications
+  // Hide native splash, migrate/evict old prayer caches, and silently sync opt-in notifications on startup/resume
   useEffect(() => {
-    if (Capacitor.isNativePlatform()) {
-      SplashScreen.hide();
-      NotificationService.scheduleDailyEngagementNotifications();
+    migrateAndEvictPrayerCaches().catch(() => {});
+
+    if (!Capacitor.isNativePlatform()) return;
+
+    SplashScreen.hide().catch(() => {});
+
+    const syncScheduledNotifications = () => {
+      if (NotificationService.isDailyEngagementEnabled()) {
+        NotificationService.scheduleDailyEngagementNotifications(false).catch(() => {});
+      } else {
+        NotificationService.cancelEngagementNotifications().catch(() => {});
+      }
       syncCustomDuaReminders(loadCustomDuas(), false).catch(() => {});
-    }
-  }, []);
+      resyncSevenDayPrayerAlarms({
+        coords: location.coords,
+        diyanetDistrictId: location.diyanetDistrictId,
+      }).catch(() => {});
+    };
+
+    syncScheduledNotifications();
+
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    let isMounted = true;
+    CapacitorApp.addListener('appStateChange', (state) => {
+      if (state.isActive) {
+        syncScheduledNotifications();
+      }
+    }).then((handle) => {
+      if (isMounted) {
+        appStateHandle = handle;
+      } else {
+        handle.remove();
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      appStateHandle?.remove();
+    };
+  }, [location.coords?.latitude, location.coords?.longitude, location.diyanetDistrictId]);
 
   // Android Edge-to-Edge & SafeArea Insets (mount-only with listener cleanup)
   useEffect(() => {
@@ -228,28 +264,6 @@ const AppContent: React.FC = () => {
         </Suspense>
     );
   };
-
-  if (!isOnline) {
-    return (
-      <div className="flex flex-col h-full w-full max-w-[430px] mx-auto items-center justify-center bg-warm-200 dark:bg-slate-950 p-6 text-center border-x border-slate-200/70 dark:border-slate-800">
-         <div className="w-full max-w-sm bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-6 rounded-[12px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow flex flex-col items-center">
-           <div className="w-16 h-16 bg-warm-100 dark:bg-slate-800 border border-limestone-200/10 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-[10px] flex items-center justify-center mb-5">
-             <AppIcon icon={WifiOff} sizeName="xl" strokeWidth={1.6} />
-           </div>
-           <h2 className="font-display text-2xl font-medium text-slate-900 dark:text-slate-50 mb-2.5 tracking-tight">İnternet Bağlantısı Yok</h2>
-           <p className="text-slate-600 dark:text-slate-400 mb-6 max-w-xs leading-relaxed text-sm">
-             Çevrimiçi içeriklere erişebilmek için lütfen internet bağlantınızı kontrol edin.
-           </p>
-           <button
-             onClick={() => window.location.reload()}
-             className="w-full min-h-[48px] px-6 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[8px] font-semibold text-sm active:scale-[0.98] transition-all flex items-center justify-center gap-2.5"
-           >
-             <AppIcon icon={RefreshCcw} sizeName="sm" /> Tekrar Dene
-           </button>
-         </div>
-      </div>
-    );
-  }
 
   if (showOnboarding) {
       return <Onboarding onComplete={() => setShowOnboarding(false)} />;

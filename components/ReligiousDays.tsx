@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { Calendar, Bell, BellOff, Check, X, Clock, ChevronLeft, Share2, ChevronRight } from './Icons';
 import { NotificationService } from '../services/notificationService';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { AppTab } from '../types';
 
 interface ReligiousDaysProps {
@@ -79,10 +79,35 @@ const parseLocalDate = (dateStr: string): Date => {
 
 const getReminderKey = (holiday: Holiday) => `${holiday.date}_${holiday.name}`;
 
+const computeDaysLeftLabel = (dateStr: string): string => {
+  const istanbulDateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Istanbul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+  const [iYear, iMonth, iDay] = istanbulDateStr.split('-').map(Number);
+  const todayIstanbul = new Date(iYear, iMonth - 1, iDay);
+  const targetDate = parseLocalDate(dateStr);
+
+  const diffTime = targetDate.getTime() - todayIstanbul.getTime();
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+
+  if (diffDays < 0) return 'Geçti';
+  if (diffDays === 0) return 'Bugün';
+  return `${diffDays} Gün Kaldı`;
+};
+
+const getDefaultSelectedYear = (): 2026 | 2027 => {
+  const hasUpcoming2026 = STATIC_HOLIDAYS_2026.some((h) => computeDaysLeftLabel(h.date) !== 'Geçti');
+  if (hasUpcoming2026) return 2026;
+  return 2027;
+};
+
 export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
   const { registerBackHandler, setActiveTab } = useApp();
-  const currentYear = new Date().getFullYear();
-  const [selectedYear, setSelectedYear] = useState<2026 | 2027>(currentYear >= 2027 ? 2027 : 2026);
+  const [selectedYear, setSelectedYear] = useState<2026 | 2027>(getDefaultSelectedYear);
 
   const [reminders, setReminders] = useState<Record<string, number[]>>(() => {
     if (typeof window !== 'undefined') {
@@ -212,30 +237,16 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
     });
   };
 
-  const getDaysLeft = (dateStr: string) => {
-    const istanbulDateStr = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Europe/Istanbul',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-
-    const [iYear, iMonth, iDay] = istanbulDateStr.split('-').map(Number);
-    const todayIstanbul = new Date(iYear, iMonth - 1, iDay);
-    const targetDate = parseLocalDate(dateStr);
-
-    const diffTime = targetDate.getTime() - todayIstanbul.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    if (diffDays < 0) return 'Geçti';
-    if (diffDays === 0) return 'Bugün';
-    return `${diffDays} Gün Kaldı`;
-  };
+  const getDaysLeft = (dateStr: string) => computeDaysLeftLabel(dateStr);
 
   const holidays = HOLIDAYS_BY_YEAR[selectedYear];
   const hijriSpanLabel = selectedYear === 2026 ? '2026 · Hicrî 1447-1448' : '2027 · Hicrî 1448-1449';
   const upcomingCount = holidays.filter((h) => getDaysLeft(h.date) !== 'Geçti').length;
   const nextUpcomingIdx = holidays.findIndex((h) => getDaysLeft(h.date) !== 'Geçti');
+  const hasAnyUpcomingData =
+    STATIC_HOLIDAYS_2026.some((h) => getDaysLeft(h.date) !== 'Geçti') ||
+    STATIC_HOLIDAYS_2027.some((h) => getDaysLeft(h.date) !== 'Geçti');
+  const isPostCalendarYear = new Date().getFullYear() > 2027 || !hasAnyUpcomingData;
 
   return (
     <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
@@ -301,11 +312,17 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
           <ChevronRight size={17} className="text-slate-400 shrink-0" />
         </button>
 
-        <p className="text-xs font-medium text-slate-500 dark:text-slate-400 px-1">
-          {upcomingCount > 0
-            ? `Yaklaşan ${upcomingCount} mübarek gün`
-            : `${selectedYear} yılı için yaklaşan gün kalmadı — 2027 Takvimi'ni inceleyebilirsiniz`}
-        </p>
+        {isPostCalendarYear ? (
+          <div className="p-3.5 rounded-[10px] bg-amber-50/95 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+            Takvim yakında güncellenecek. Şu anda yalnızca 2026 ve 2027 yılı verileri yer almaktadır.
+          </div>
+        ) : (
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400 px-1">
+            {upcomingCount > 0
+              ? `Yaklaşan ${upcomingCount} mübarek gün`
+              : `${selectedYear} yılı için yaklaşan gün kalmadı — 2027 Takvimi'ni inceleyebilirsiniz`}
+          </p>
+        )}
 
         {holidays.map((holiday, idx) => {
           const activeReminders = getActiveRemindersForHoliday(holiday);
@@ -423,112 +440,100 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
       </div>
 
       {/* Reminder Settings Modal */}
-      <AnimatePresence>
-        {showSettingsModal && activeHoliday && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm"
-            style={{
-              paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-              paddingBottom: 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-            }}
-            onClick={() => setShowSettingsModal(false)}
-          >
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 28, stiffness: 260 }}
-              className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[430px] rounded-t-[16px] sm:rounded-[12px] max-h-full flex flex-col border border-limestone-200/10 arch-soft-shadow overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="px-5 pt-4 pb-3 border-b border-slate-200/80 dark:border-slate-800 flex justify-between items-start gap-2 shrink-0">
-                <div className="min-w-0">
-                  <h3 className="font-display text-xl font-medium text-slate-900 dark:text-slate-50 leading-tight truncate">
-                    {activeHoliday.name}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Bildirim tercihlerini seçin</p>
-                </div>
-                <button
-                  onClick={() => setShowSettingsModal(false)}
-                  aria-label="Kapat"
-                  className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400 shrink-0"
-                >
-                  <X size={19} />
-                </button>
+      <PortalSheet
+        isOpen={Boolean(showSettingsModal && activeHoliday)}
+        onClose={() => setShowSettingsModal(false)}
+        alignDesktopCenter
+        maxWidthClass="max-w-[480px] sm:max-w-[520px]"
+        heightClass="max-h-[min(86dvh,calc(var(--vvh,100dvh)-16px))]"
+        ariaLabel={activeHoliday ? activeHoliday.name : 'Bildirim Tercihleri'}
+      >
+        {activeHoliday && (
+          <>
+            <div className="px-5 pt-4 pb-3 border-b border-slate-200/80 dark:border-slate-800 flex justify-between items-start gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-display text-xl font-medium text-slate-900 dark:text-slate-50 leading-tight truncate">
+                  {activeHoliday.name}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Bildirim tercihlerini seçin</p>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                aria-label="Kapat"
+                className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400 shrink-0"
+              >
+                <X size={19} />
+              </button>
+            </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-2.5">
-                {REMINDER_OPTIONS.map((option) => {
-                  const isChecked = getActiveRemindersForHoliday(activeHoliday).includes(option.daysBefore);
-                  return (
-                    <button
-                      key={option.daysBefore}
-                      onClick={() => toggleReminderOption(option.daysBefore)}
-                      className={`w-full min-h-[52px] flex items-center justify-between px-4 py-3 rounded-[10px] border transition-all ${
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-2.5">
+              {REMINDER_OPTIONS.map((option) => {
+                const isChecked = getActiveRemindersForHoliday(activeHoliday).includes(option.daysBefore);
+                return (
+                  <button
+                    key={option.daysBefore}
+                    type="button"
+                    onClick={() => toggleReminderOption(option.daysBefore)}
+                    className={`w-full min-h-[48px] sm:min-h-[52px] flex items-center justify-between px-4 py-3 rounded-[10px] border transition-all ${
+                      isChecked
+                        ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-600/40 text-emerald-700 dark:text-emerald-400'
+                        : 'bg-warm-100/60 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Clock size={17} className={isChecked ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'} />
+                      <span className="font-medium text-sm">{option.label}</span>
+                    </div>
+                    <div
+                      className={`w-6 h-6 rounded-[6px] border-2 flex items-center justify-center transition-colors shrink-0 ${
                         isChecked
-                          ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-600/40 text-emerald-700 dark:text-emerald-400'
-                          : 'bg-warm-100/60 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'border-slate-300 dark:border-slate-600'
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <Clock size={17} className={isChecked ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'} />
-                        <span className="font-medium text-sm">{option.label}</span>
-                      </div>
-                      <div
-                        className={`w-6 h-6 rounded-[6px] border-2 flex items-center justify-center transition-colors shrink-0 ${
-                          isChecked
-                            ? 'bg-emerald-600 border-emerald-600 text-white'
-                            : 'border-slate-300 dark:border-slate-600'
-                        }`}
-                      >
-                        {isChecked && <Check size={13} />}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      {isChecked && <Check size={13} />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
 
-              <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 shrink-0">
-                <button
-                  onClick={() => setShowSettingsModal(false)}
-                  className="w-full min-h-[48px] py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm active:scale-95 transition-transform"
-                >
-                  Tamam
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
+            <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                className="w-full min-h-[46px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm active:scale-95 transition-transform"
+              >
+                Tamam
+              </button>
+            </div>
+          </>
         )}
-      </AnimatePresence>
+      </PortalSheet>
 
       {/* Permission Alert Modal */}
-      {showPermissionModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm animate-fade-in"
-          style={{
-            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-          }}
+      <PortalDialog
+        isOpen={showPermissionModal}
+        onClose={() => setShowPermissionModal(false)}
+        maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+        panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-6 border border-limestone-200/10 arch-soft-shadow"
+        ariaLabel={modalMessage.title || 'Bildirim İzni'}
+      >
+        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+          {modalMessage.title}
+        </h3>
+        <p className="text-slate-600 dark:text-slate-400 mb-5 text-sm leading-relaxed">
+          {modalMessage.message}
+        </p>
+        <button
+          type="button"
+          onClick={() => setShowPermissionModal(false)}
+          className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm"
         >
-          <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-sm rounded-[10px] p-6 border border-limestone-200/10 arch-soft-shadow">
-            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
-              {modalMessage.title}
-            </h3>
-            <p className="text-slate-600 dark:text-slate-400 mb-5 text-sm leading-relaxed">
-              {modalMessage.message}
-            </p>
-            <button
-              onClick={() => setShowPermissionModal(false)}
-              className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm"
-            >
-              Tamam
-            </button>
-          </div>
-        </div>
-      )}
+          Tamam
+        </button>
+      </PortalDialog>
     </div>
   );
 };

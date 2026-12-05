@@ -1,44 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { PrayerTimeData } from '../types';
-import { NotificationService } from '../services/notificationService';
-import { cleanTimeString } from '../services/prayerService';
-
-const PRAYER_ID_MAP: Record<string, number> = {
-  'İmsak': 1,
-  'Güneş': 2,
-  'Öğle': 3,
-  'İkindi': 4,
-  'Akşam': 5,
-  'Yatsı': 6,
-};
-
-const PRAYER_KEY_MAP: Record<string, keyof PrayerTimeData> = {
-  'İmsak': 'Imsak',
-  'Güneş': 'Sunrise',
-  'Öğle': 'Dhuhr',
-  'İkindi': 'Asr',
-  'Akşam': 'Maghrib',
-  'Yatsı': 'Isha',
-};
-
-const getDateFromTimeWithOffset = (timeStr: string, offsetMinutes: number): Date | null => {
-  const cleaned = cleanTimeString(timeStr);
-  const [h, m] = cleaned.split(':').map(Number);
-  if (isNaN(h) || isNaN(m)) return null;
-  const date = new Date();
-  date.setHours(h, m, 0, 0);
-  date.setMinutes(date.getMinutes() + offsetMinutes);
-  return date;
-};
-
-const buildBodyText = (prayerName: string, offset: number) => {
-  if (offset < 0) return `${prayerName} vaktine ${Math.abs(offset)} dakika kaldı.`;
-  if (offset > 0) return `${prayerName} vakti ${offset} dakika önce girdi.`;
-  return `${prayerName} vakti girdi.`;
-};
+import { NotificationService, ExactAlarmStatus } from '../services/notificationService';
+import { resyncSevenDayPrayerAlarms } from '../services/prayerAlarmService';
+import { useApp } from '../contexts/AppContext';
 
 export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
+  const { location } = useApp();
+  const isNative = Capacitor.isNativePlatform();
+
   const [alarms, setAlarms] = useState<Record<string, boolean>>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -63,6 +33,20 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
     return {};
   });
 
+  const [exactAlarmStatus, setExactAlarmStatus] = useState<ExactAlarmStatus>(
+    isNative ? 'granted' : 'unsupported'
+  );
+
+  const refreshExactAlarmStatus = useCallback(async () => {
+    const status = await NotificationService.checkExactAlarmSetting();
+    setExactAlarmStatus(status);
+    return status;
+  }, []);
+
+  useEffect(() => {
+    refreshExactAlarmStatus();
+  }, [refreshExactAlarmStatus]);
+
   useEffect(() => {
     try {
       localStorage.setItem('prayer_alarms', JSON.stringify(alarms));
@@ -79,66 +63,87 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
     }
   }, [alarmOffsets]);
 
-  const scheduleAlarmSilent = useCallback(async (prayerName: string, prayerTime: string, offset: number) => {
-    const notificationId = PRAYER_ID_MAP[prayerName] || 99;
-    await NotificationService.cancel(notificationId);
+  // Konum, vakitler veya alarm ayarları değiştiğinde ileri 7 günü gerçek vakitlere göre sessizce yeniden kur
+  useEffect(() => {
+    if (!times || !isNative) return;
 
-    const scheduleDate = getDateFromTimeWithOffset(prayerTime, offset);
-    if (!scheduleDate) return false;
-    if (scheduleDate < new Date()) {
-      scheduleDate.setDate(scheduleDate.getDate() + 1);
+    resyncSevenDayPrayerAlarms({
+      coords: location.coords,
+      diyanetDistrictId: location.diyanetDistrictId,
+      alarmsOverride: alarms,
+      offsetsOverride: alarmOffsets,
+      fallbackTodayTimes: times,
+    })
+      .then((res) => {
+        if (res.exactAlarmStatus) {
+          setExactAlarmStatus(res.exactAlarmStatus);
+        }
+      })
+      .catch(() => {});
+  }, [times, alarms, alarmOffsets, location.coords?.latitude, location.coords?.longitude, location.diyanetDistrictId, isNative]);
+
+  const toggleAlarm = async (
+    prayerName: string,
+    _prayerTime: string,
+    offset: number
+  ): Promise<{ success: boolean; error?: string; exactAlarmDisabled?: boolean }> => {
+    if (!Capacitor.isNativePlatform()) {
+      return {
+        success: false,
+        error: 'Vakit alarmları yalnızca mobil uygulamada çalışır.',
+      };
     }
 
-    return NotificationService.schedule(
-      notificationId,
-      'Vakit Hatırlatıcı',
-      buildBodyText(prayerName, offset),
-      scheduleDate
-    );
-  }, []);
-
-  // Konum değiştiğinde veya gün yenilendiğinde kurulu alarmları yeni vakitlere göre otomatik yeniden planla
-  useEffect(() => {
-    if (!times) return;
-
-    const canRescheduleSilently =
-      Capacitor.isNativePlatform() ||
-      (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted');
-
-    if (!canRescheduleSilently) return;
-
-    Object.entries(alarms).forEach(([prayerName, isEnabled]) => {
-      if (!isEnabled) return;
-      const key = PRAYER_KEY_MAP[prayerName];
-      const timeVal = key ? times[key] : undefined;
-      if (!timeVal) return;
-      const offset = alarmOffsets[prayerName] ?? 0;
-      scheduleAlarmSilent(prayerName, timeVal, offset);
-    });
-  }, [times, alarms, alarmOffsets, scheduleAlarmSilent]);
-
-  const toggleAlarm = async (prayerName: string, prayerTime: string, offset: number) => {
     const hasPermission = await NotificationService.requestPermissions();
-
     if (!hasPermission) {
       return { success: false, error: 'Bildirim izni gerekli.' };
     }
 
-    const success = await scheduleAlarmSilent(prayerName, prayerTime, offset);
+    const exactStatus = await NotificationService.checkExactAlarmSetting();
+    setExactAlarmStatus(exactStatus);
 
-    if (success) {
-      setAlarms((prev) => ({ ...prev, [prayerName]: true }));
-      setAlarmOffsets((prev) => ({ ...prev, [prayerName]: offset }));
-      return { success: true };
-    } else {
-      return { success: false, error: 'Bildirim zamanlanamadı.' };
+    const nextAlarms = { ...alarms, [prayerName]: true };
+    const nextOffsets = { ...alarmOffsets, [prayerName]: offset };
+
+    const res = await resyncSevenDayPrayerAlarms({
+      coords: location.coords,
+      diyanetDistrictId: location.diyanetDistrictId,
+      alarmsOverride: nextAlarms,
+      offsetsOverride: nextOffsets,
+      fallbackTodayTimes: times,
+    });
+
+    if (res.scheduledCount > 0) {
+      setAlarms(nextAlarms);
+      setAlarmOffsets(nextOffsets);
+      return {
+        success: true,
+        exactAlarmDisabled: exactStatus !== 'granted',
+      };
     }
+
+    return { success: false, error: 'Önümüzdeki 7 gün için bildirim zamanlanamadı.' };
   };
 
   const removeAlarm = async (prayerName: string) => {
-    const notificationId = PRAYER_ID_MAP[prayerName] || 99;
-    await NotificationService.cancel(notificationId);
-    setAlarms((prev) => ({ ...prev, [prayerName]: false }));
+    const nextAlarms = { ...alarms, [prayerName]: false };
+    setAlarms(nextAlarms);
+
+    if (Capacitor.isNativePlatform()) {
+      await resyncSevenDayPrayerAlarms({
+        coords: location.coords,
+        diyanetDistrictId: location.diyanetDistrictId,
+        alarmsOverride: nextAlarms,
+        offsetsOverride: alarmOffsets,
+        fallbackTodayTimes: times,
+      });
+    }
+  };
+
+  const openExactAlarmSettings = async () => {
+    const updated = await NotificationService.openExactAlarmSettings();
+    setExactAlarmStatus(updated);
+    return updated;
   };
 
   return {
@@ -146,5 +151,9 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
     alarmOffsets,
     toggleAlarm,
     removeAlarm,
+    isNativeAlarmsSupported: isNative,
+    exactAlarmStatus,
+    openExactAlarmSettings,
+    refreshExactAlarmStatus,
   };
 };

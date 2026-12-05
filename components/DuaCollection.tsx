@@ -1,6 +1,5 @@
 
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import {
     ChevronLeft, Coins, Heart, CloudRain, Shield, RefreshCcw, Brain, User,
     Navigation, Star, ChevronRight, Share2, Copy, Check, Grid, Sun,
@@ -8,6 +7,7 @@ import {
 } from './Icons';
 import { Share } from '@capacitor/share';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import {
     CustomDuaItem,
@@ -208,7 +208,7 @@ const DUA_LIBRARY: DuaCategory[] = [
 ];
 
 export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
-    const { vibrationEnabled, registerBackHandler, isKeyboardOpen } = useApp();
+    const { vibrationEnabled, registerBackHandler } = useApp();
 
     const [selectedCategory, setSelectedCategory] = useState<DuaCategory | null>(null);
     const [selectedDua, setSelectedDua] = useState<DuaItem | null>(null);
@@ -966,266 +966,241 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </div>
 
             {/* Add / Edit Custom Dua + Reminder Bottom Sheet */}
-            <AnimatePresence>
-                {showEditorModal && (
-                    <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.16 }}
-                        className="fixed inset-x-0 z-[220] flex items-end justify-center bg-black/50 backdrop-blur-sm"
-                        style={{
-                            top: 'var(--vv-offset-top, 0px)',
-                            height: 'var(--vvh, 100dvh)',
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: isKeyboardOpen
-                                ? '0px'
-                                : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-                        }}
-                        onClick={() => setShowEditorModal(false)}
-                    >
-                        <motion.form
-                            initial={{ y: '100%' }}
-                            animate={{ y: 0 }}
-                            exit={{ y: '100%' }}
-                            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                            onSubmit={handleSaveCustomDua}
-                            onClick={(e) => e.stopPropagation()}
-                            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[430px] max-h-full rounded-t-[16px] flex flex-col border-t border-limestone-200/10 arch-soft-shadow overflow-hidden"
-                        >
-                            {/* Sheet Header */}
-                            <div className="px-5 pt-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
-                                <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
-                                <div className="flex items-center justify-between">
-                                    <div>
-                                        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50">
-                                            {editingDuaId ? 'Duayı Düzenle' : 'Yeni Dua ve Hatırlatıcı'}
-                                        </h3>
-                                        <span className="text-xs text-slate-500 dark:text-slate-400">
-                                            Seçtiğiniz gün ve saatte bildirim alın
-                                        </span>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowEditorModal(false)}
-                                        aria-label="Kapat"
-                                        className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300"
-                                    >
-                                        <X size={20} />
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Sheet Form Body */}
-                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
-                                {formError && (
-                                    <div className="p-3 rounded-[10px] bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/50 text-xs font-medium text-rose-700 dark:text-rose-300">
-                                        {formError}
-                                    </div>
-                                )}
-
-                                <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
-                                        Dua Başlığı
-                                    </label>
-                                    <input
-                                        type="text"
-                                        enterKeyHint="next"
-                                        placeholder="Ör. Cuma Duam, Ailem İçin Dua"
-                                        value={formTitle}
-                                        onFocus={handleScrollInputIntoView}
-                                        onChange={(e) => {
-                                            setFormTitle(e.target.value);
-                                            if (formError) setFormError(null);
-                                        }}
-                                        className="w-full px-3.5 min-h-[46px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base focus:border-emerald-600"
-                                    />
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
-                                        Dua Metni
-                                    </label>
-                                    <textarea
-                                        rows={3}
-                                        placeholder="Hatırlatıcıda görünmesini istediğiniz dua metnini yazın..."
-                                        value={formText}
-                                        onFocus={handleScrollInputIntoView}
-                                        onChange={(e) => {
-                                            setFormText(e.target.value);
-                                            if (formError) setFormError(null);
-                                        }}
-                                        className="w-full px-3.5 py-2.5 bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base leading-relaxed focus:border-emerald-600 resize-none"
-                                    />
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
-                                        Kısa Not (İsteğe bağlı)
-                                    </label>
-                                    <input
-                                        type="text"
-                                        enterKeyHint="done"
-                                        placeholder="Ör. Cuma namazı öncesi 7 defa okunacak"
-                                        value={formNote}
-                                        onFocus={handleScrollInputIntoView}
-                                        onChange={(e) => setFormNote(e.target.value)}
-                                        className="w-full px-3.5 min-h-[44px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base focus:border-emerald-600"
-                                    />
-                                </div>
-
-                                {/* Reminder Schedule Section */}
-                                <div className="p-3.5 rounded-[12px] bg-warm-200/60 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 space-y-3.5">
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-2.5">
-                                            <AppIcon icon={Bell} size={17} className="text-emerald-700 dark:text-emerald-400" />
-                                            <div>
-                                                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 block leading-tight">
-                                                    Bildirim Hatırlatıcısı
-                                                </span>
-                                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                                    Belirlenen günlerde tekrarlanır
-                                                </span>
-                                            </div>
-                                        </div>
-
-                                        <button
-                                            type="button"
-                                            onClick={() => setFormReminderEnabled(!formReminderEnabled)}
-                                            className={`min-h-[38px] px-3 rounded-[8px] text-xs font-semibold border transition-colors ${
-                                                formReminderEnabled
-                                                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                                                    : 'bg-warm-50 dark:bg-slate-900 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300'
-                                            }`}
-                                        >
-                                            {formReminderEnabled ? 'Açık' : 'Kapalı'}
-                                        </button>
-                                    </div>
-
-                                    {formReminderEnabled && (
-                                        <>
-                                            <div className="space-y-2">
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                        Gün Seçimi
-                                                    </span>
-                                                    <div className="flex items-center gap-1.5">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFormDays([5])}
-                                                            className="px-2 py-1 rounded-[6px] text-[11px] font-medium bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                                                        >
-                                                            Cuma
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFormDays([1, 4])}
-                                                            className="px-2 py-1 rounded-[6px] text-[11px] font-medium bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                                                        >
-                                                            Pzt &amp; Per
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFormDays([0, 1, 2, 3, 4, 5, 6])}
-                                                            className="px-2 py-1 rounded-[6px] text-[11px] font-medium bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                                                        >
-                                                            Her Gün
-                                                        </button>
-                                                    </div>
-                                                </div>
-
-                                                <div className="grid grid-cols-7 gap-1.5">
-                                                    {TURKISH_WEEKDAYS.map((day) => {
-                                                        const active = formDays.includes(day.jsDay);
-                                                        return (
-                                                            <button
-                                                                key={day.jsDay}
-                                                                type="button"
-                                                                onClick={() => handleToggleDay(day.jsDay)}
-                                                                className={`min-h-[44px] rounded-[8px] text-xs font-semibold border transition-colors ${
-                                                                    active
-                                                                        ? 'bg-emerald-600 border-emerald-600 text-white'
-                                                                        : 'bg-warm-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                                                                }`}
-                                                            >
-                                                                {day.short}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-
-                                            <div className="flex items-center justify-between gap-3 pt-1">
-                                                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                                                    <Clock size={14} />
-                                                    <span>Bildirim Saati</span>
-                                                </label>
-                                                <input
-                                                    type="time"
-                                                    value={formTime}
-                                                    onFocus={handleScrollInputIntoView}
-                                                    onChange={(e) => setFormTime(e.target.value)}
-                                                    className="min-h-[42px] px-3 rounded-[8px] bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-base outline-none focus:border-emerald-600"
-                                                />
-                                            </div>
-                                        </>
-                                    )}
-                                </div>
-
-                            </div>
-
-                            <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 shrink-0 bg-warm-50/95 dark:bg-slate-900/95">
-                                <button
-                                    type="submit"
-                                    disabled={isSaving}
-                                    className="w-full min-h-[48px] rounded-[10px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-65 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
-                                >
-                                    <Check size={17} />
-                                    <span>{isSaving ? 'Kaydediliyor...' : (editingDuaId ? 'Değişiklikleri Kaydet' : 'Duayı Kaydet')}</span>
-                                </button>
-                            </div>
-                        </motion.form>
-                    </motion.div>
-                )}
-            </AnimatePresence>
-
-            {/* Delete Confirmation Modal */}
-            {deleteConfirmId && (
-                <div
-                    className="fixed inset-0 z-[240] flex items-center justify-center px-5 bg-black/55 backdrop-blur-sm"
-                    style={{
-                        paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                        paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                    }}
-                    onClick={() => setDeleteConfirmId(null)}
+            <PortalSheet
+                isOpen={showEditorModal}
+                onClose={() => setShowEditorModal(false)}
+                maxWidthClass="max-w-[480px] sm:max-w-[580px]"
+                heightClass="max-h-[min(90dvh,calc(var(--vvh,100dvh)-16px))]"
+                ariaLabel={editingDuaId ? 'Duayı Düzenle' : 'Yeni Dua ve Hatırlatıcı'}
+            >
+                <form
+                    onSubmit={handleSaveCustomDua}
+                    className="flex flex-col flex-1 min-h-0 overflow-hidden"
                 >
-                    <div
-                        className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[320px] rounded-[12px] p-6 border border-limestone-200/10 arch-soft-shadow"
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
-                            Duayı Sil
-                        </h3>
-                        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
-                            Bu kişisel dua ve bağlı hatırlatıcı bildirimleri kaldırılacaktır.
-                        </p>
-                        <div className="flex gap-2.5">
+                    {/* Sheet Header */}
+                    <div className="px-5 pt-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+                        <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+                        <div className="flex items-center justify-between">
+                            <div>
+                                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50">
+                                    {editingDuaId ? 'Duayı Düzenle' : 'Yeni Dua ve Hatırlatıcı'}
+                                </h3>
+                                <span className="text-xs text-slate-500 dark:text-slate-400">
+                                    Seçtiğiniz gün ve saatte bildirim alın
+                                </span>
+                            </div>
                             <button
-                                onClick={() => setDeleteConfirmId(null)}
-                                className="flex-1 min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium"
+                                type="button"
+                                onClick={() => setShowEditorModal(false)}
+                                aria-label="Kapat"
+                                className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300"
                             >
-                                Vazgeç
-                            </button>
-                            <button
-                                onClick={() => handleDeleteCustomDua(deleteConfirmId)}
-                                className="flex-1 min-h-[44px] rounded-[8px] bg-rose-600 text-white text-sm font-medium"
-                            >
-                                Sil
+                                <X size={20} />
                             </button>
                         </div>
                     </div>
+
+                    {/* Sheet Form Body */}
+                    <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
+                        {formError && (
+                            <div className="p-3 rounded-[10px] bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/50 text-xs font-medium text-rose-700 dark:text-rose-300">
+                                {formError}
+                            </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                                Dua Başlığı
+                            </label>
+                            <input
+                                type="text"
+                                enterKeyHint="next"
+                                placeholder="Ör. Cuma Duam, Ailem İçin Dua"
+                                value={formTitle}
+                                onFocus={handleScrollInputIntoView}
+                                onChange={(e) => {
+                                    setFormTitle(e.target.value);
+                                    if (formError) setFormError(null);
+                                }}
+                                className="w-full px-3.5 min-h-[46px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base focus:border-emerald-600"
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                                Dua Metni
+                            </label>
+                            <textarea
+                                rows={3}
+                                placeholder="Hatırlatıcıda görünmesini istediğiniz dua metnini yazın..."
+                                value={formText}
+                                onFocus={handleScrollInputIntoView}
+                                onChange={(e) => {
+                                    setFormText(e.target.value);
+                                    if (formError) setFormError(null);
+                                }}
+                                className="w-full px-3.5 py-2.5 bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base leading-relaxed focus:border-emerald-600 resize-none"
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                                Kısa Not (İsteğe bağlı)
+                            </label>
+                            <input
+                                type="text"
+                                enterKeyHint="done"
+                                placeholder="Ör. Cuma namazı öncesi 7 defa okunacak"
+                                value={formNote}
+                                onFocus={handleScrollInputIntoView}
+                                onChange={(e) => setFormNote(e.target.value)}
+                                className="w-full px-3.5 min-h-[44px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base focus:border-emerald-600"
+                            />
+                        </div>
+
+                        {/* Reminder Schedule Section */}
+                        <div className="p-3.5 rounded-[12px] bg-warm-200/60 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 space-y-3.5">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2.5">
+                                    <AppIcon icon={Bell} size={17} className="text-emerald-700 dark:text-emerald-400" />
+                                    <div>
+                                        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 block leading-tight">
+                                            Bildirim Hatırlatıcısı
+                                        </span>
+                                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            Belirlenen günlerde tekrarlanır
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setFormReminderEnabled(!formReminderEnabled)}
+                                    className={`min-h-[38px] px-3 rounded-[8px] text-xs font-semibold border transition-colors ${
+                                        formReminderEnabled
+                                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                                            : 'bg-warm-50 dark:bg-slate-900 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                >
+                                    {formReminderEnabled ? 'Açık' : 'Kapalı'}
+                                </button>
+                            </div>
+
+                            {formReminderEnabled && (
+                                <>
+                                    <div className="space-y-2">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                                Gün Seçimi
+                                            </span>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setFormDays([5])}
+                                                    className="px-2 py-1 rounded-[6px] text-[11px] font-medium bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                >
+                                                    Cuma
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setFormDays([1, 4])}
+                                                    className="px-2 py-1 rounded-[6px] text-[11px] font-medium bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                >
+                                                    Pzt &amp; Per
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setFormDays([0, 1, 2, 3, 4, 5, 6])}
+                                                    className="px-2 py-1 rounded-[6px] text-[11px] font-medium bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                >
+                                                    Her Gün
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                                            {TURKISH_WEEKDAYS.map((day) => {
+                                                const active = formDays.includes(day.jsDay);
+                                                return (
+                                                    <button
+                                                        key={day.jsDay}
+                                                        type="button"
+                                                        onClick={() => handleToggleDay(day.jsDay)}
+                                                        className={`min-h-[44px] rounded-[8px] text-[11px] sm:text-xs font-semibold border transition-colors ${
+                                                            active
+                                                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                                                : 'bg-warm-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                                        }`}
+                                                    >
+                                                        {day.short}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-3 pt-1">
+                                        <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                                            <Clock size={14} />
+                                            <span>Bildirim Saati</span>
+                                        </label>
+                                        <input
+                                            type="time"
+                                            value={formTime}
+                                            onFocus={handleScrollInputIntoView}
+                                            onChange={(e) => setFormTime(e.target.value)}
+                                            className="min-h-[42px] px-3 rounded-[8px] bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-base outline-none focus:border-emerald-600"
+                                        />
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    </div>
+
+                    <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 shrink-0 bg-warm-50/95 dark:bg-slate-900/95">
+                        <button
+                            type="submit"
+                            disabled={isSaving}
+                            className="w-full min-h-[48px] rounded-[10px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-65 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
+                        >
+                            <Check size={17} />
+                            <span>{isSaving ? 'Kaydediliyor...' : (editingDuaId ? 'Değişiklikleri Kaydet' : 'Duayı Kaydet')}</span>
+                        </button>
+                    </div>
+                </form>
+            </PortalSheet>
+
+            {/* Delete Confirmation Modal */}
+            <PortalDialog
+                isOpen={Boolean(deleteConfirmId)}
+                onClose={() => setDeleteConfirmId(null)}
+                maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-6 border border-limestone-200/10 arch-soft-shadow"
+                ariaLabel="Duayı Sil"
+            >
+                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
+                    Duayı Sil
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
+                    Bu kişisel dua ve bağlı hatırlatıcı bildirimleri kaldırılacaktır.
+                </p>
+                <div className="flex gap-2.5">
+                    <button
+                        type="button"
+                        onClick={() => setDeleteConfirmId(null)}
+                        className="flex-1 min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium"
+                    >
+                        Vazgeç
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => deleteConfirmId && handleDeleteCustomDua(deleteConfirmId)}
+                        className="flex-1 min-h-[44px] rounded-[8px] bg-rose-600 text-white text-sm font-medium"
+                    >
+                        Sil
+                    </button>
                 </div>
-            )}
+            </PortalDialog>
         </div>
     );
 };

@@ -20,6 +20,7 @@ import {
   RotateCcw,
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet } from './PortalOverlay';
 import compassStoneDialImg from '../src/assets/images/compass_stone_dial_1795957682173.jpg';
 import {
   KAABA_COORDS,
@@ -1297,108 +1298,101 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
       )}
 
       {/* Calibration & Sensor Diagnostics Sheet */}
-      {showCalibrationSheet && (
-        <div
-          className="fixed inset-x-0 z-[240] flex items-end justify-center bg-black/50 backdrop-blur-sm animate-fade-in"
-          style={{
-            top: 'var(--vv-offset-top, 0px)',
-            height: 'var(--vvh, 100dvh)',
-            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-            paddingBottom: 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-          }}
-          onClick={() => setShowCalibrationSheet(false)}
-        >
-          <div
-            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[430px] rounded-t-[16px] max-h-full flex flex-col border-t border-limestone-200/10 dark:border-slate-800 arch-soft-shadow overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Sticky Header */}
-            <div className="px-5 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
-              <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
-                  Pusula Kalibrasyonu
-                </h3>
-                <button
-                  onClick={() => setShowCalibrationSheet(false)}
-                  aria-label="Kapat"
-                  className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0"
-                >
-                  <AppIcon icon={X} sizeName="sm" />
-                </button>
-              </div>
-            </div>
-
-            {/* Scrollable Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4 text-xs text-slate-700 dark:text-slate-300">
-              <div className="p-3.5 rounded-[10px] bg-warm-200/70 dark:bg-slate-800/70 space-y-2 font-mono tabular-nums">
-                <div className="flex items-start justify-between gap-3">
-                  <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">Aktif Sensör</span>
-                  <span className="font-semibold text-slate-900 dark:text-slate-100 text-right break-words min-w-0">
-                    {sensorSourceLabel}
-                  </span>
-                </div>
-                <div className="flex items-start justify-between gap-3">
-                  <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">Manyetik Sapma</span>
-                  <span className="font-semibold text-slate-900 dark:text-slate-100 text-right">
-                    {formattedDeclination} (WMM2025)
-                  </span>
-                </div>
-                {compassAccuracyDeg !== null && (
-                  <div className="flex items-start justify-between gap-3">
-                    <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">Tahmini Hata Payı</span>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100 text-right">
-                      ±{compassAccuracyDeg}°
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <button
-                onClick={() => setApplyDeclination((prev) => !prev)}
-                className="w-full min-h-[48px] px-3.5 py-2.5 rounded-[10px] border border-slate-200 dark:border-slate-800 bg-warm-100/70 dark:bg-slate-800/50 flex items-center justify-between gap-3 text-left"
-              >
-                <div className="min-w-0 flex-1">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                    Manyetik Sapma Düzeltmesi
-                  </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block leading-snug mt-0.5">
-                    Manyetik kuzeyi coğrafi gerçek kuzeye çevirir ({formattedDeclination})
-                  </span>
-                </div>
-                <span
-                  className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
-                    applyDeclination
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-200 dark:bg-slate-700 text-transparent'
-                  }`}
-                >
-                  <AppIcon icon={Check} size={14} />
-                </span>
-              </button>
-
-              <div className="space-y-2 leading-relaxed">
-                <p className="font-semibold text-slate-900 dark:text-slate-100">
-                  En Doğru Sonuç İçin:
-                </p>
-                <p>1. Telefonu havada geniş bir <strong>8 (sonsuzluk)</strong> çizerek 5–6 saniye çevirin.</p>
-                <p>2. Mıknatıslı telefon kılıfı, hoparlör, kalorifer peteği ve beton demirinden uzaklaşın.</p>
-                <p>3. İç mekânda pusula sapıyorsa <strong>Harita</strong> sekmesinden uydu görüntüsüyle evinizin duvarlarına göre kesin kıbleyi bulabilir veya gündüz <strong>Güneş</strong> sekmesiyle doğrulayabilirsiniz.</p>
-              </div>
-            </div>
-
-            {/* Pinned Bottom Button */}
-            <div className="shrink-0 px-5 pt-3 pb-3 border-t border-slate-200/80 dark:border-slate-800 bg-warm-50/95 dark:bg-slate-900/95">
-              <button
-                onClick={() => setShowCalibrationSheet(false)}
-                className="w-full min-h-[44px] rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm active:scale-[0.99] transition-all"
-              >
-                Anladım
-              </button>
-            </div>
+      <PortalSheet
+        isOpen={showCalibrationSheet}
+        onClose={() => setShowCalibrationSheet(false)}
+        maxWidthClass="max-w-[480px] sm:max-w-[560px]"
+        heightClass="max-h-[min(88dvh,calc(var(--vvh,100dvh)-16px))]"
+        ariaLabel="Pusula Kalibrasyonu"
+      >
+        {/* Sticky Header */}
+        <div className="px-5 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+          <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
+              Pusula Kalibrasyonu
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowCalibrationSheet(false)}
+              aria-label="Kapat"
+              className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0"
+            >
+              <AppIcon icon={X} sizeName="sm" />
+            </button>
           </div>
         </div>
-      )}
+
+        {/* Scrollable Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4 text-xs text-slate-700 dark:text-slate-300">
+          <div className="p-3.5 rounded-[10px] bg-warm-200/70 dark:bg-slate-800/70 space-y-2 font-mono tabular-nums">
+            <div className="flex items-start justify-between gap-3">
+              <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">Aktif Sensör</span>
+              <span className="font-semibold text-slate-900 dark:text-slate-100 text-right break-words min-w-0">
+                {sensorSourceLabel}
+              </span>
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">Manyetik Sapma</span>
+              <span className="font-semibold text-slate-900 dark:text-slate-100 text-right">
+                {formattedDeclination} (WMM2025)
+              </span>
+            </div>
+            {compassAccuracyDeg !== null && (
+              <div className="flex items-start justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">Tahmini Hata Payı</span>
+                <span className="font-semibold text-slate-900 dark:text-slate-100 text-right">
+                  ±{compassAccuracyDeg}°
+                </span>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setApplyDeclination((prev) => !prev)}
+            className="w-full min-h-[48px] px-3.5 py-2.5 rounded-[10px] border border-slate-200 dark:border-slate-800 bg-warm-100/70 dark:bg-slate-800/50 flex items-center justify-between gap-3 text-left"
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                Manyetik Sapma Düzeltmesi
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 block leading-snug mt-0.5">
+                Manyetik kuzeyi coğrafi gerçek kuzeye çevirir ({formattedDeclination})
+              </span>
+            </div>
+            <span
+              className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
+                applyDeclination
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-200 dark:bg-slate-700 text-transparent'
+              }`}
+            >
+              <AppIcon icon={Check} size={14} />
+            </span>
+          </button>
+
+          <div className="space-y-2 leading-relaxed">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">
+              En Doğru Sonuç İçin:
+            </p>
+            <p>1. Telefonu havada geniş bir <strong>8 (sonsuzluk)</strong> çizerek 5–6 saniye çevirin.</p>
+            <p>2. Mıknatıslı telefon kılıfı, hoparlör, kalorifer peteği ve beton demirinden uzaklaşın.</p>
+            <p>3. İç mekânda pusula sapıyorsa <strong>Harita</strong> sekmesinden uydu görüntüsüyle evinizin duvarlarına göre kesin kıbleyi bulabilir veya gündüz <strong>Güneş</strong> sekmesiyle doğrulayabilirsiniz.</p>
+          </div>
+        </div>
+
+        {/* Pinned Bottom Button */}
+        <div className="shrink-0 px-5 pt-3 pb-3 border-t border-slate-200/80 dark:border-slate-800 bg-warm-50/95 dark:bg-slate-900/95">
+          <button
+            type="button"
+            onClick={() => setShowCalibrationSheet(false)}
+            className="w-full min-h-[44px] rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm active:scale-[0.99] transition-all"
+          >
+            Anladım
+          </button>
+        </div>
+      </PortalSheet>
     </div>
   );
 };

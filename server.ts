@@ -7,10 +7,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
 const MAX_QUESTION_LENGTH = 1500;
 const MAX_TOPIC_LENGTH = 60;
 const GOLD_CACHE_TTL_MS = 15 * 60 * 1000;
+const ASK_MAX_OUTPUT_TOKENS = 800;
+const STREAM_MAX_OUTPUT_TOKENS = 1500;
+const parsedDailyLimit = Number(process.env.DAILY_GEMINI_LIMIT);
+const DAILY_GEMINI_LIMIT =
+  Number.isFinite(parsedDailyLimit) && parsedDailyLimit > 0
+    ? Math.floor(parsedDailyLimit)
+    : 3000;
 
 interface IncomingHistoryItem {
   role?: unknown;
@@ -24,6 +31,23 @@ interface RateLimitBucket {
 
 const rateLimitStore = new Map<string, RateLimitBucket>();
 
+let dailyGeminiUsage: { dateKey: string; count: number } = {
+  dateKey: new Date().toISOString().slice(0, 10),
+  count: 0,
+};
+
+const consumeDailyGeminiQuota = (): boolean => {
+  const todayKey = new Date().toISOString().slice(0, 10);
+  if (dailyGeminiUsage.dateKey !== todayKey) {
+    dailyGeminiUsage = { dateKey: todayKey, count: 0 };
+  }
+  if (dailyGeminiUsage.count >= DAILY_GEMINI_LIMIT) {
+    return false;
+  }
+  dailyGeminiUsage.count += 1;
+  return true;
+};
+
 let cachedGoldPrice: { price: number; source: string; updatedAt: number } | null = null;
 
 const ALLOWED_NATIVE_ORIGINS = new Set([
@@ -32,13 +56,12 @@ const ALLOWED_NATIVE_ORIGINS = new Set([
   'http://localhost',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
+  ...(process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+    : []),
 ]);
 
 const getClientIp = (req: Request): string => {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
   return req.ip || req.socket.remoteAddress || 'unknown';
 };
 
@@ -118,11 +141,11 @@ const formatGeminiError = (error: unknown): { status: number; message: string; r
     lower.includes('401') ||
     lower.includes('403')
   ) {
+    console.warn('Gemini auth error:', rawMessage.slice(0, 200));
     return {
-      status: numericStatus === 401 || numericStatus === 403 ? numericStatus : 403,
-      reason: 'auth',
-      message:
-        'API anahtarı doğrulanamadı. Lütfen Settings > Secrets panelinden geçerli bir Gemini API anahtarı kontrol edin.',
+      status: 503,
+      reason: 'service_unavailable',
+      message: 'Servis şu anda kullanılamıyor.',
     };
   }
 
@@ -132,11 +155,11 @@ const formatGeminiError = (error: unknown): { status: number; message: string; r
     lower.includes('quota_exceeded') ||
     lower.includes('429')
   ) {
+    console.warn('Gemini quota warning:', rawMessage.slice(0, 200));
     return {
       status: 429,
       reason: 'quota',
-      message:
-        'Kullanım kotasına ulaşıldı. Lütfen biraz bekleyin veya Settings > Secrets panelinden anahtar kotanızı kontrol edin.',
+      message: 'Servis şu anda yoğun. Lütfen daha sonra tekrar deneyin.',
     };
   }
 
@@ -244,12 +267,14 @@ ${topicNote}Kurallar:
 3. Tartışmalı konularda birleştirici ol; yalnızca dini konularda cevap ver.`;
 };
 
+const MAX_TOTAL_HISTORY_CHARS = 6000;
+
 const buildConversationContents = (
   question: string,
   rawHistory: unknown
 ): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> => {
   const historyList = Array.isArray(rawHistory) ? (rawHistory as IncomingHistoryItem[]) : [];
-  const sanitizedHistory = historyList
+  const filtered = historyList
     .slice(-6)
     .filter(
       (item): item is { role: 'user' | 'model'; text: string } =>
@@ -259,8 +284,27 @@ const buildConversationContents = (
     )
     .map((item) => ({
       role: item.role,
-      parts: [{ text: item.text.trim().slice(0, 1400) }],
+      text: item.text.trim().slice(0, 1400),
     }));
+
+  // En yeni mesajlara öncelik vererek toplam geçmiş karakter sayısını 6000 ile sınırla
+  const boundedReversed: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  let totalChars = 0;
+
+  for (let i = filtered.length - 1; i >= 0; i--) {
+    const remainingBudget = MAX_TOTAL_HISTORY_CHARS - totalChars;
+    if (remainingBudget <= 0) break;
+
+    const item = filtered[i];
+    const slicedText = item.text.length > remainingBudget ? item.text.slice(-remainingBudget) : item.text;
+    totalChars += slicedText.length;
+    boundedReversed.push({
+      role: item.role,
+      parts: [{ text: slicedText }],
+    });
+  }
+
+  const sanitizedHistory = boundedReversed.reverse();
 
   return [
     ...sanitizedHistory,
@@ -350,10 +394,33 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   app.use((req, res, next) => {
-    res.setHeader(
-      'Permissions-Policy',
-      'accelerometer=*, gyroscope=*, magnetometer=*, geolocation=*'
-    );
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader(
+        'Permissions-Policy',
+        'geolocation=(self), accelerometer=(self), gyroscope=(self), magnetometer=(self)'
+      );
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "base-uri 'self'",
+          "object-src 'none'",
+          "frame-ancestors 'self'",
+          "script-src 'self' 'unsafe-inline'",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' data: https://fonts.gstatic.com",
+          "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://server.arcgisonline.com",
+          "media-src 'self' blob: https://cdn.islamic.network https://server8.mp3quran.net",
+          "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://api.alquran.cloud https://cdn.islamic.network https://server8.mp3quran.net https://cdn.jsdelivr.net https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://api.aladhan.com https://ezanvakti.emushaf.net https://server.arcgisonline.com https://*.tile.openstreetmap.org https://finans.truncgil.com",
+          "worker-src 'self' blob:",
+        ].join('; ')
+      );
+    } else {
+      res.setHeader(
+        'Permissions-Policy',
+        'accelerometer=*, gyroscope=*, magnetometer=*, geolocation=*'
+      );
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
@@ -439,9 +506,17 @@ async function startServer() {
 
     const ai = getAI();
     if (!ai) {
-      res.status(500).json({
-        error:
-          'Sunucu API anahtarı yapılandırılmamış. Lütfen Settings > Secrets panelinden GEMINI_API_KEY değerini kontrol edin.',
+      console.warn('Gemini ask unavailable: GEMINI_API_KEY is missing.');
+      res.status(503).json({
+        error: 'Servis şu anda kullanılamıyor.',
+      });
+      return;
+    }
+
+    if (!consumeDailyGeminiQuota()) {
+      console.warn('Gemini daily global limit reached:', DAILY_GEMINI_LIMIT);
+      res.status(429).json({
+        error: 'Günlük toplam yapay zeka istek sınırına ulaşıldı. Lütfen yarın tekrar deneyin.',
       });
       return;
     }
@@ -463,6 +538,7 @@ async function startServer() {
         contents: buildConversationContents(rawQuestion, req.body?.history),
         config: {
           systemInstruction: buildSystemInstruction(false, topic),
+          maxOutputTokens: ASK_MAX_OUTPUT_TOKENS,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           abortSignal: controller.signal,
         },
@@ -513,9 +589,17 @@ async function startServer() {
 
     const ai = getAI();
     if (!ai) {
-      res.status(500).json({
-        error:
-          'Sunucu API anahtarı yapılandırılmamış. Lütfen Settings > Secrets panelinden GEMINI_API_KEY değerini kontrol edin.',
+      console.warn('Gemini stream unavailable: GEMINI_API_KEY is missing.');
+      res.status(503).json({
+        error: 'Servis şu anda kullanılamıyor.',
+      });
+      return;
+    }
+
+    if (!consumeDailyGeminiQuota()) {
+      console.warn('Gemini daily global limit reached:', DAILY_GEMINI_LIMIT);
+      res.status(429).json({
+        error: 'Günlük toplam yapay zeka istek sınırına ulaşıldı. Lütfen yarın tekrar deneyin.',
       });
       return;
     }
@@ -573,6 +657,7 @@ async function startServer() {
             contents: conversationContents,
             config: {
               systemInstruction,
+              maxOutputTokens: STREAM_MAX_OUTPUT_TOKENS,
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               abortSignal: clientController.signal,
             },
@@ -604,6 +689,7 @@ async function startServer() {
         contents: conversationContents,
         config: {
           systemInstruction,
+          maxOutputTokens: STREAM_MAX_OUTPUT_TOKENS,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           abortSignal: streamAttemptController.signal,
         },

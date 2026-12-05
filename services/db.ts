@@ -3,11 +3,27 @@ import { Surah, Verse } from "../types";
 import { JUZ_BOUNDARIES, SURAH_META } from "../data/quran_data";
 
 const DB_NAME = 'NurAppDB';
-const DB_VERSION = 2; // Hadis eklendiği için versiyon artırıldı
+const DB_VERSION = 3; // Namaz vakti önbellek store'u eklendi
 const STORE_NAME = 'quran_full';
 const HADITH_STORE_NAME = 'hadith_bukhari';
+const PRAYER_CACHE_STORE_NAME = 'prayer_cache';
+
+const PRAYER_CACHE_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000; // 60 gün
+const LEGACY_PRAYER_PREFIXES = [
+    'diyanet_vakitler_v1_',
+    'diyanet_cal_',
+    'diyanet_districts_v1_',
+];
+
+export interface PrayerCacheEntry<T = unknown> {
+    key: string;
+    data: T;
+    updatedAt: number;
+    expiresAt?: number;
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let migrationDone = false;
 
 // Tarayıcı veritabanını tekil bağlantı üzerinden açar
 const openDB = (): Promise<IDBDatabase> => {
@@ -40,22 +56,163 @@ const openDB = (): Promise<IDBDatabase> => {
 
         request.onupgradeneeded = (event) => {
             const db = (event.target as IDBOpenDBRequest).result;
-            
+
             // Kuran Store
             if (!db.objectStoreNames.contains(STORE_NAME)) {
                 db.createObjectStore(STORE_NAME, { keyPath: 'id' });
             }
 
-            // Hadis Store (Yeni)
+            // Hadis Store
             if (!db.objectStoreNames.contains(HADITH_STORE_NAME)) {
                 const hadithStore = db.createObjectStore(HADITH_STORE_NAME, { keyPath: 'hadithNumber' });
-                // Sayfalama için index
                 hadithStore.createIndex('pageIndex', 'pageIndex', { unique: false });
+            }
+
+            // Namaz Vakitleri & İlçe Önbellek Store'u (v3)
+            if (!db.objectStoreNames.contains(PRAYER_CACHE_STORE_NAME)) {
+                const prayerStore = db.createObjectStore(PRAYER_CACHE_STORE_NAME, { keyPath: 'key' });
+                prayerStore.createIndex('updatedAt', 'updatedAt', { unique: false });
             }
         };
     });
 
     return dbPromise;
+};
+
+// --- NAMAZ VAKTİ ÖNBELLEK (INDEXEDDB) FONKSİYONLARI ---
+
+export const getPrayerCache = async <T = unknown>(key: string): Promise<PrayerCacheEntry<T> | null> => {
+    if (typeof indexedDB === 'undefined') return null;
+    try {
+        const db = await openDB();
+        return await new Promise<PrayerCacheEntry<T> | null>((resolve) => {
+            const tx = db.transaction([PRAYER_CACHE_STORE_NAME], 'readonly');
+            const store = tx.objectStore(PRAYER_CACHE_STORE_NAME);
+            const req = store.get(key);
+            req.onsuccess = () => {
+                const entry = req.result as PrayerCacheEntry<T> | undefined;
+                if (!entry || typeof entry !== 'object') {
+                    resolve(null);
+                    return;
+                }
+                const now = Date.now();
+                if (
+                    typeof entry.updatedAt === 'number' &&
+                    (now - entry.updatedAt > PRAYER_CACHE_MAX_AGE_MS ||
+                        (typeof entry.expiresAt === 'number' && now > entry.expiresAt))
+                ) {
+                    resolve(null);
+                    return;
+                }
+                resolve(entry);
+            };
+            req.onerror = () => resolve(null);
+        });
+    } catch {
+        return null;
+    }
+};
+
+export const setPrayerCache = async <T = unknown>(
+    key: string,
+    data: T,
+    ttlMs?: number
+): Promise<void> => {
+    if (typeof indexedDB === 'undefined') return;
+    try {
+        const db = await openDB();
+        await new Promise<void>((resolve) => {
+            const tx = db.transaction([PRAYER_CACHE_STORE_NAME], 'readwrite');
+            const store = tx.objectStore(PRAYER_CACHE_STORE_NAME);
+            const now = Date.now();
+            const entry: PrayerCacheEntry<T> = {
+                key,
+                data,
+                updatedAt: now,
+                expiresAt: typeof ttlMs === 'number' ? now + ttlMs : undefined,
+            };
+            store.put(entry);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        });
+    } catch {
+        // IndexedDB write skipped cleanly
+    }
+};
+
+export const migrateAndEvictPrayerCaches = async (): Promise<void> => {
+    if (migrationDone) return;
+    migrationDone = true;
+
+    const now = Date.now();
+
+    // 1. Eski localStorage vakit/ilçe önbellek anahtarlarını IndexedDB'ye taşı ve localStorage'dan temizle
+    // Kullanıcı verisi anahtarlarına (kaza_counts, zikir_*, user_stats, completed_prayers_*, daily_tasks, vb.) kesinlikle dokunulmaz.
+    if (typeof localStorage !== 'undefined') {
+        const keysToMigrate: string[] = [];
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && LEGACY_PRAYER_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+                    keysToMigrate.push(k);
+                }
+            }
+        } catch {
+            // Storage enumeration error
+        }
+
+        for (const k of keysToMigrate) {
+            try {
+                const raw = localStorage.getItem(k);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (k.startsWith('diyanet_districts_v1_') && parsed && Array.isArray(parsed.data)) {
+                        const ts = typeof parsed.ts === 'number' ? parsed.ts : now;
+                        if (now - ts < PRAYER_CACHE_MAX_AGE_MS) {
+                            await setPrayerCache(k, parsed.data, 1000 * 60 * 60 * 24 * 14);
+                        }
+                    } else if (Array.isArray(parsed) && parsed.length > 0) {
+                        await setPrayerCache(k, parsed, PRAYER_CACHE_MAX_AGE_MS);
+                    }
+                }
+            } catch {
+                // Corrupt cache entry skipped
+            } finally {
+                try {
+                    localStorage.removeItem(k);
+                } catch {
+                    // Ignore remove error
+                }
+            }
+        }
+    }
+
+    // 2. IndexedDB içindeki 60 günden eski veya süresi dolmuş vakit önbelleklerini temizle
+    if (typeof indexedDB !== 'undefined') {
+        try {
+            const db = await openDB();
+            await new Promise<void>((resolve) => {
+                const tx = db.transaction([PRAYER_CACHE_STORE_NAME], 'readwrite');
+                const store = tx.objectStore(PRAYER_CACHE_STORE_NAME);
+                const req = store.openCursor();
+                req.onsuccess = (event) => {
+                    const cursor = (event.target as IDBRequest).result as IDBCursorWithValue | null;
+                    if (!cursor) return;
+                    const entry = cursor.value as PrayerCacheEntry;
+                    const age = typeof entry?.updatedAt === 'number' ? now - entry.updatedAt : PRAYER_CACHE_MAX_AGE_MS + 1;
+                    const expired = typeof entry?.expiresAt === 'number' && now > entry.expiresAt;
+                    if (age > PRAYER_CACHE_MAX_AGE_MS || expired) {
+                        cursor.delete();
+                    }
+                    cursor.continue();
+                };
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            });
+        } catch {
+            // Eviction skipped cleanly
+        }
+    }
 };
 
 // --- KURAN FONKSİYONLARI ---

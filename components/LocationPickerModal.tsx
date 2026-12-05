@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { Loader2, Navigation, X, Search, ChevronLeft, MapPin, Clock, AlertTriangle, Lock, RefreshCcw, AppIcon } from './Icons';
 import { TURKEY_CITIES, City, normalizeTurkishSearch } from '../data/turkey_data';
 import { DiyanetDistrict, LocationIssueReason } from '../types';
 import { fetchDiyanetDistricts } from '../services/prayerService';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet } from './PortalOverlay';
 
 interface LocationPickerModalProps {
   isOpen: boolean;
@@ -44,7 +44,7 @@ const ISSUE_GUIDANCE: Record<LocationIssueReason, {
 export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   isOpen,
   onClose,
-  subtitle = 'Resmi Diyanet il ve ilçe seçin',
+  subtitle = 'Diyanet verilerine dayalı il ve ilçe seçin',
   issueReason = null,
   highlightSearch = false,
 }) => {
@@ -153,36 +153,18 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const guidance = issueReason ? ISSUE_GUIDANCE[issueReason] : null;
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-x-0 z-[220] flex items-end justify-center bg-black/50 backdrop-blur-sm"
-          style={{
-            top: 'var(--vv-offset-top, 0px)',
-            height: 'var(--vvh, 100dvh)',
-            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-            paddingBottom: isKeyboardOpen
-              ? '0px'
-              : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-          }}
-          onClick={onClose}
-        >
-          <motion.div
-            initial={{ y: '100%' }}
-            animate={{ y: 0 }}
-            exit={{ y: '100%' }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[430px] h-[min(84dvh,calc(var(--vvh,100dvh)-12px))] max-h-full rounded-t-[16px] flex flex-col border-t border-limestone-200/10 arch-soft-shadow overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
+    <PortalSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-[260]"
+      maxWidthClass="max-w-[480px] sm:max-w-[640px] md:max-w-[760px]"
+      heightClass="h-[min(86dvh,calc(var(--vvh,100dvh)-16px))] max-h-full"
+      ariaLabel="Şehir Seçimi"
+    >
             {/* Header */}
-            <div className="px-5 pt-3 pb-4 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+            <div className="px-4 sm:px-5 pt-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
               <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between gap-2 mb-3">
                 {modalView === 'districts' ? (
                   <div className="flex items-center gap-2.5 min-w-0">
                     <button
@@ -197,16 +179,16 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                         {selectedCity?.name}
                       </h3>
                       <span className="text-xs text-slate-500 dark:text-slate-400">
-                        Diyanet resmi ilçeleri ({districts.length || '…'})
+                        Diyanet verilerine dayalı ilçeler ({districts.length || '…'})
                       </span>
                     </div>
                   </div>
                 ) : (
-                  <div>
-                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50">
+                  <div className="min-w-0">
+                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
                       Şehir Seçimi
                     </h3>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
                       {subtitle}
                     </span>
                   </div>
@@ -223,9 +205,8 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
               {isSearchHighlighted && (
                 <div className="flex items-center gap-1.5 mb-1.5 px-0.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse shrink-0" />
                   <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    Manuel Şehir Arama — İl adını yazmaya başlayın
+                    Manuel Şehir Arama · İl adını yazmaya başlayın
                   </span>
                 </div>
               )}
@@ -273,12 +254,12 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
             </div>
 
             {/* Body */}
-            <div className="flex-1 overflow-y-auto no-scrollbar px-5 py-4 pb-safe">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar overscroll-contain px-4 sm:px-5 py-4 pb-6">
               {isApplying || districtsLoading ? (
                 <div className="h-full flex flex-col items-center justify-center text-slate-500 space-y-2.5">
                   <AppIcon icon={Loader2} className="animate-spin text-emerald-600" sizeName="lg" />
                   <p className="text-xs font-medium">
-                    {isApplying ? 'Konum ve Diyanet vakitleri güncelleniyor...' : 'Resmi Diyanet ilçeleri yükleniyor...'}
+                    {isApplying ? 'Konum ve Diyanet vakitleri güncelleniyor...' : 'Diyanet ilçe verileri yükleniyor...'}
                   </p>
                 </div>
               ) : (
@@ -392,15 +373,15 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                           <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
                             Sık Seçilen İller
                           </h4>
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                             {TURKEY_CITIES.filter((c) => [34, 6, 35, 16, 7, 42].includes(c.id)).map((city) => (
                               <button
                                 key={`pop-${city.id}`}
                                 onClick={() => handleCitySelect(city)}
                                 className="min-h-[48px] px-3.5 flex items-center justify-between bg-warm-200/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-800 rounded-[10px] text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-emerald-500/40 active:scale-[0.98] transition-all"
                               >
-                                <span>{city.name}</span>
-                                <span className="text-xs font-mono text-slate-400 tabular-nums">
+                                <span className="truncate">{city.name}</span>
+                                <span className="text-xs font-mono text-slate-400 tabular-nums ml-1 shrink-0">
                                   {String(city.id).padStart(2, '0')}
                                 </span>
                               </button>
@@ -413,7 +394,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                         <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
                           {normalizedQuery ? `Eşleşen İller (${primaryMatchedCities.length})` : 'Tüm İller (81 İl)'}
                         </h4>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                           {primaryMatchedCities.length > 0 ? (
                             primaryMatchedCities.map((city) => {
                               const isCurrentCity = location.city === city.name;
@@ -428,14 +409,14 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                                   }`}
                                 >
                                   <span className="truncate">{city.name}</span>
-                                  <span className="text-xs font-mono opacity-55 tabular-nums ml-1">
+                                  <span className="text-xs font-mono opacity-55 tabular-nums ml-1 shrink-0">
                                     {String(city.id).padStart(2, '0')}
                                   </span>
                                 </button>
                               );
                             })
                           ) : (
-                            <div className="col-span-2 py-10 text-center text-slate-500 text-sm">
+                            <div className="col-span-full py-10 text-center text-slate-500 text-sm">
                               Aramanızla eşleşen il bulunamadı.
                             </div>
                           )}
@@ -447,7 +428,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                           <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
                             Diğer Eşleşen İller ({secondaryMatchedCities.length})
                           </h4>
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                             {secondaryMatchedCities.map((city) => {
                               const isCurrentCity = location.city === city.name;
                               return (
@@ -461,7 +442,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                                   }`}
                                 >
                                   <span className="truncate">{city.name}</span>
-                                  <span className="text-xs font-mono opacity-55 tabular-nums ml-1">
+                                  <span className="text-xs font-mono opacity-55 tabular-nums ml-1 shrink-0">
                                     {String(city.id).padStart(2, '0')}
                                   </span>
                                 </button>
@@ -476,7 +457,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed px-0.5">
                         Diyanet takviminde merkez metropol ilçeler genellikle <strong className="font-semibold text-slate-700 dark:text-slate-300">{selectedCity?.name} (Merkez)</strong> kodu altında yayımlanır.
                       </p>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {filteredDistricts.length > 0 ? (
                           filteredDistricts.map((district, idx) => {
                             const isCurrentDistrict =
@@ -497,7 +478,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                             );
                           })
                         ) : (
-                          <div className="col-span-2 py-12 text-center text-slate-500 text-sm">
+                          <div className="col-span-full py-12 text-center text-slate-500 text-sm">
                             Aramanızla eşleşen ilçe bulunamadı.
                           </div>
                         )}
@@ -507,9 +488,6 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 </div>
               )}
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </PortalSheet>
   );
 };

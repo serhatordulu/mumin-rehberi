@@ -29,7 +29,7 @@ const DAILY_INFO = [
   { type: "Günün Hadisi", text: "Kolaylaştırınız, zorlaştırmayınız; müjdeleyiniz, nefret ettirmeyiniz.", source: "Buhârî, İlim, 11; Müslim, Cihâd, 6" }
 ];
 
-const STORY_DURATION_MS = 5000;
+const STORY_DURATION_MS = 3500;
 
 interface DailyWidgetProps {
   officialHijriDate?: string | null;
@@ -383,8 +383,10 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
           onPointerUp={handleCanvasPointerUp}
           onPointerCancel={handleCanvasPointerCancel}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed inset-0 z-[9999] bg-white dark:bg-black text-slate-900 dark:text-white flex flex-col justify-between select-none w-full h-[100dvh] overflow-hidden"
+          className="fixed inset-x-0 z-[9999] bg-white dark:bg-black text-slate-900 dark:text-white flex flex-col justify-between select-none w-full overflow-hidden"
           style={{
+            top: 'var(--vv-offset-top, 0px)',
+            height: 'var(--vvh, 100dvh)',
             touchAction: 'none',
             paddingTop: 'calc(max(var(--sat, 0px), 12px))',
             paddingBottom: 'calc(max(var(--sab, 0px), 16px) + var(--admob-banner-height, 0px))',

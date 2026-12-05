@@ -4,6 +4,7 @@ import { Search, Share2, Copy, Check, X, ChevronLeft } from './Icons';
 import { Share } from '@capacitor/share';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog } from './PortalOverlay';
 
 interface Esma {
     id: number;
@@ -224,8 +225,8 @@ export const EsmaulHusna: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </div>
 
             {/* Grid List */}
-            <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-2 pb-10">
-                <div className="grid grid-cols-2 gap-3">
+            <div className="flex-1 overflow-y-auto no-scrollbar px-4 sm:px-5 pt-2 pb-10">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                     {filteredEsma.map((esma) => (
                         <div
                             key={esma.id}
@@ -277,20 +278,17 @@ export const EsmaulHusna: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </div>
 
             {/* Detail Modal */}
-            {selectedEsma && (
-                <div
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm animate-fade-in px-4"
-                    style={{
-                        paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                        paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                    }}
-                    onClick={() => setSelectedEsma(null)}
-                >
-                    <div
-                        className="limestone-surface bg-warm-50 dark:bg-slate-900 w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow animate-scale-up border border-slate-300/50 dark:border-slate-700/60 relative max-h-full overflow-y-auto"
-                        onClick={(e) => e.stopPropagation()}
-                    >
+            <PortalDialog
+                isOpen={Boolean(selectedEsma)}
+                onClose={() => setSelectedEsma(null)}
+                maxWidthClass="max-w-[340px] sm:max-w-[400px]"
+                panelClassName="limestone-surface bg-warm-50 dark:bg-slate-900 rounded-[14px] p-6 arch-soft-shadow border border-slate-300/50 dark:border-slate-700/60 relative"
+                ariaLabel={selectedEsma?.name || 'Esma Detayı'}
+            >
+                {selectedEsma && (
+                    <>
                         <button
+                            type="button"
                             onClick={() => setSelectedEsma(null)}
                             aria-label="Kapat"
                             className="absolute top-3 right-3 min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800 transition-colors"
@@ -319,6 +317,7 @@ export const EsmaulHusna: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 
                             <div className="grid grid-cols-2 gap-3 w-full">
                                 <button
+                                    type="button"
                                     onClick={(e) => selectedEsma && handleShare(e, selectedEsma)}
                                     className="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-semibold text-sm active:scale-95 transition-transform border border-slate-300/50 dark:border-slate-700"
                                 >
@@ -326,6 +325,7 @@ export const EsmaulHusna: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                                     <span>Paylaş</span>
                                 </button>
                                 <button
+                                    type="button"
                                     onClick={handleCopy}
                                     className="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm active:scale-95 transition-transform"
                                 >
@@ -334,9 +334,9 @@ export const EsmaulHusna: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                                 </button>
                             </div>
                         </div>
-                    </div>
-                </div>
-            )}
+                    </>
+                )}
+            </PortalDialog>
         </div>
     );
 };

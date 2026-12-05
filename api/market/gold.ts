@@ -1,0 +1,34 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  applySecurityAndCorsHeaders,
+  checkRateLimit,
+  getLiveGoldPricePayload,
+  sendJson,
+} from '../_lib/backendCore';
+
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (applySecurityAndCorsHeaders(req, res)) {
+    return;
+  }
+
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET, OPTIONS');
+    sendJson(res, 405, { error: 'Yalnızca GET yöntemi desteklenmektedir.' });
+    return;
+  }
+
+  if (!checkRateLimit(req, res, 'market', 60, 60 * 1000)) {
+    return;
+  }
+
+  const payload = await getLiveGoldPricePayload();
+  if (payload) {
+    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+    sendJson(res, 200, payload);
+    return;
+  }
+
+  sendJson(res, 503, {
+    error: 'Canlı altın kuru şu anda alınamıyor. Lütfen manuel fiyat girin.',
+  });
+}

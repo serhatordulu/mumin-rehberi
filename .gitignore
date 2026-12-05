@@ -21,6 +21,7 @@ build
 env.txt
 *.env
 *.env.*
+!.env.example
 
 # Logs
 npm-debug.log*

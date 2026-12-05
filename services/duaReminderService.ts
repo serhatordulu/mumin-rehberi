@@ -99,15 +99,14 @@ export const syncCustomDuaReminders = async (
   const pendingNativeIds = await NotificationService.getPendingByExtraType('dua_reminder');
   const allToCancel = Array.from(new Set([...previousIds, ...pendingNativeIds]));
 
-  if (allToCancel.length > 0) {
-    await NotificationService.cancelMany(allToCancel);
-  }
-
   const activeDuas = duas.filter(
     (d) => d.reminder?.enabled && Array.isArray(d.reminder.days) && d.reminder.days.length > 0
   );
 
   if (activeDuas.length === 0) {
+    if (allToCancel.length > 0) {
+      await NotificationService.cancelMany(allToCancel);
+    }
     saveTrackedNotificationIds([]);
     return { scheduledCount: 0, permissionGranted: true };
   }
@@ -117,8 +116,11 @@ export const syncCustomDuaReminders = async (
     : await NotificationService.hasPermission();
 
   if (!hasPermission) {
-    saveTrackedNotificationIds([]);
     return { scheduledCount: 0, permissionGranted: false };
+  }
+
+  if (allToCancel.length > 0) {
+    await NotificationService.cancelMany(allToCancel);
   }
 
   const nextTrackedIds: number[] = [];

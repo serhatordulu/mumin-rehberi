@@ -84,7 +84,9 @@ import {
   BarChart3,
   PieChart,
   Activity,
-  Bot
+  Bot,
+  Flag,
+  Upload
 } from 'lucide-react';
 
 const Mosque = (props: any) => (
@@ -272,6 +274,8 @@ export {
   PieChart,
   Activity,
   Bot,
+  Flag,
+  Upload,
   Mosque,
   Tasbih,
   KaabaIcon

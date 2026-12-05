@@ -20,6 +20,7 @@ export default defineConfig({
       'suncalc',
       '@capacitor/core',
       '@capacitor/app',
+      '@capacitor/filesystem',
       '@capacitor/haptics',
       '@capacitor/keyboard',
       '@capacitor/local-notifications',

@@ -1,0 +1,245 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  GEMINI_MODEL,
+  MAX_QUESTION_LENGTH,
+  ThinkingLevel,
+  applySecurityAndCorsHeaders,
+  buildConversationContents,
+  buildSystemInstruction,
+  checkRateLimit,
+  formatGeminiError,
+  getAI,
+  isRetryableGeminiError,
+  readJsonBody,
+  sanitizeTopic,
+  sendJson,
+  sleepWithAbort,
+} from '../_lib/backendCore';
+
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (applySecurityAndCorsHeaders(req, res)) {
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST, OPTIONS');
+    sendJson(res, 405, { error: 'Yalnızca POST yöntemi desteklenmektedir.' });
+    return;
+  }
+
+  if (!checkRateLimit(req, res, 'gemini', 25, 60 * 1000)) {
+    return;
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req, 64 * 1024);
+  } catch (err) {
+    const bodyErr = err as { status?: number; message?: string };
+    sendJson(res, bodyErr?.status || 400, {
+      error: bodyErr?.message || 'İstek gövdesi okunamadı.',
+    });
+    return;
+  }
+
+  const rawQuestion = typeof body?.question === 'string' ? body.question.trim() : '';
+  const topic = sanitizeTopic(body?.topic);
+
+  if (!rawQuestion) {
+    sendJson(res, 400, { error: 'Lütfen geçerli bir soru girin.' });
+    return;
+  }
+  if (rawQuestion.length > MAX_QUESTION_LENGTH) {
+    sendJson(res, 400, {
+      error: `Soru en fazla ${MAX_QUESTION_LENGTH} karakter olabilir.`,
+    });
+    return;
+  }
+
+  const ai = getAI();
+  if (!ai) {
+    sendJson(res, 500, {
+      error: 'Sunucu yapay zeka anahtarı (GEMINI_API_KEY) yapılandırılmamış.',
+    });
+    return;
+  }
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('Content-Encoding', 'none');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof (res as ServerResponse & { flushHeaders?: () => void }).flushHeaders === 'function') {
+    (res as ServerResponse & { flushHeaders: () => void }).flushHeaders();
+  }
+  res.write(': connected\n\n');
+
+  let clientClosed = false;
+  const clientController = new AbortController();
+  const streamAttemptController = new AbortController();
+  const onClientAbort = () =>
+    streamAttemptController.abort(clientController.signal.reason || 'client_closed');
+  clientController.signal.addEventListener('abort', onClientAbort, { once: true });
+
+  const onClose = () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      clientController.abort('client_closed');
+    }
+  };
+  req.on('close', onClose);
+  res.on('close', onClose);
+
+  const overallTimeout = setTimeout(() => {
+    clientController.abort('timeout');
+  }, 45000);
+
+  const keepaliveInterval = setInterval(() => {
+    if (!clientClosed && !res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 4000);
+
+  const conversationContents = buildConversationContents(rawQuestion, body?.history);
+  const systemInstruction = buildSystemInstruction(true, topic);
+  let emittedText = false;
+  let firstChunkTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    if (!emittedText && !clientClosed) {
+      streamAttemptController.abort('first_chunk_timeout');
+    }
+  }, 5500);
+
+  const runFallbackGenerate = async () => {
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (clientClosed || clientController.signal.aborted) return;
+      if (attempt > 0) {
+        await sleepWithAbort(900, clientController.signal);
+      }
+      try {
+        const fallbackResponse = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: conversationContents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            abortSignal: clientController.signal,
+          },
+        });
+        const fallbackText = fallbackResponse.text?.trim();
+        if (!clientClosed && !res.writableEnded) {
+          if (fallbackText) {
+            res.write(`data: ${JSON.stringify({ text: fallbackText })}\n\n`);
+          } else {
+            res.write(
+              `data: ${JSON.stringify({ error: 'Yanıt üretilemedi. Lütfen tekrar deneyin.' })}\n\n`
+            );
+          }
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableGeminiError(err) || attempt === 1) {
+          throw err;
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
+  };
+
+  try {
+    const responseStream = await ai.models.generateContentStream({
+      model: GEMINI_MODEL,
+      contents: conversationContents,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        abortSignal: streamAttemptController.signal,
+      },
+    });
+
+    for await (const chunk of responseStream) {
+      if (clientClosed) break;
+      if (chunk.text) {
+        if (!emittedText && firstChunkTimer) {
+          clearTimeout(firstChunkTimer);
+          firstChunkTimer = null;
+        }
+        emittedText = true;
+        res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+      }
+    }
+
+    if (firstChunkTimer) {
+      clearTimeout(firstChunkTimer);
+      firstChunkTimer = null;
+    }
+
+    if (!clientClosed && !res.writableEnded) {
+      if (!emittedText) {
+        await runFallbackGenerate();
+      } else {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+    }
+  } catch (error) {
+    if (firstChunkTimer) {
+      clearTimeout(firstChunkTimer);
+      firstChunkTimer = null;
+    }
+
+    if (clientClosed || clientController.signal.reason === 'client_closed') {
+      return;
+    }
+
+    const shouldFallbackOnTransient =
+      !emittedText &&
+      (streamAttemptController.signal.reason === 'first_chunk_timeout' ||
+        isRetryableGeminiError(error));
+
+    if (shouldFallbackOnTransient) {
+      try {
+        await sleepWithAbort(600, clientController.signal);
+        await runFallbackGenerate();
+        return;
+      } catch (fallbackErr) {
+        if (clientClosed || clientController.signal.reason === 'client_closed') {
+          return;
+        }
+        const formattedFallback = formatGeminiError(fallbackErr);
+        if (!res.writableEnded) {
+          res.write(
+            `data: ${JSON.stringify({
+              error: formattedFallback.message,
+              reason: formattedFallback.reason,
+            })}\n\n`
+          );
+          res.end();
+        }
+        return;
+      }
+    }
+
+    const formatted = formatGeminiError(error);
+    if (clientController.signal.reason !== 'timeout') {
+      console.warn('Gemini stream warning:', formatted.reason || formatted.status);
+    }
+    if (!res.writableEnded) {
+      res.write(
+        `data: ${JSON.stringify({ error: formatted.message, reason: formatted.reason })}\n\n`
+      );
+      res.end();
+    }
+  } finally {
+    if (firstChunkTimer) clearTimeout(firstChunkTimer);
+    clearInterval(keepaliveInterval);
+    clearTimeout(overallTimeout);
+    clientController.signal.removeEventListener('abort', onClientAbort);
+    req.off('close', onClose);
+    res.off('close', onClose);
+  }
+}

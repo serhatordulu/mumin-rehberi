@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { AppTab } from '../types';
 import {
     Bell, BellOff, X, Check, AlertTriangle, MapPin, RefreshCcw,
@@ -9,6 +8,7 @@ import { DailyWidget } from './DailyWidget';
 import { DailyWorshipSummary } from './DailyWorshipSummary';
 import { useApp } from '../contexts/AppContext';
 import { CountdownTimer } from './CountdownTimer';
+import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { recordPrayerCompletion } from '../services/statsService';
 import { cleanTimeString } from '../services/prayerService';
 
@@ -26,14 +26,14 @@ const ALARM_OPTIONS = [
 ];
 
 const PrayerTimesSkeleton = () => (
-    <div className="h-full p-4 space-y-4">
-        <div className="h-[248px] rounded-[10px] bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
-        <div className="grid grid-cols-4 gap-2">
+    <div className="h-full p-4 sm:p-5 space-y-4">
+        <div className="h-[212px] sm:h-[252px] rounded-[10px] bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
+        <div className="grid grid-cols-2 min-[350px]:grid-cols-4 gap-2 sm:gap-3">
             {[1, 2, 3, 4].map(i => (
-                <div key={i} className="h-[72px] rounded-[10px] bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
+                <div key={i} className="h-[68px] rounded-[10px] bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
             ))}
         </div>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3">
             {[1, 2, 3, 4, 5, 6].map(i => (
                 <div key={i} className="h-[96px] bg-warm-100 dark:bg-slate-900 rounded-[10px] skeleton-shimmer" />
             ))}
@@ -42,13 +42,21 @@ const PrayerTimesSkeleton = () => (
 );
 
 export const PrayerTimes: React.FC = () => {
-  const { setActiveTab, vibrationEnabled, location, refreshLocation, openLocationPicker, registerBackHandler, isKeyboardOpen } = useApp();
+  const { setActiveTab, vibrationEnabled, location, refreshLocation, openLocationPicker, registerBackHandler } = useApp();
 
-  const { times, nextDayImsak, hijriDate, loading: timesLoading, error: timesError, currentDateKey } = usePrayerTimes(
+  const { times, nextDayImsak, hijriDate, dataSource, loading: timesLoading, error: timesError, currentDateKey } = usePrayerTimes(
     location.coords,
     location.diyanetDistrictId
   );
-  const { alarms, alarmOffsets, toggleAlarm, removeAlarm } = usePrayerAlarms(times);
+  const {
+    alarms,
+    alarmOffsets,
+    toggleAlarm,
+    removeAlarm,
+    isNativeAlarmsSupported,
+    exactAlarmStatus,
+    openExactAlarmSettings,
+  } = usePrayerAlarms(times);
 
   const [currentPrayerLabel, setCurrentPrayerLabel] = useState("");
   const [minuteTick, setMinuteTick] = useState(0);
@@ -58,7 +66,8 @@ export const PrayerTimes: React.FC = () => {
   const [modalContent, setModalContent] = useState({
     title: '',
     message: '',
-    type: 'info' as 'info' | 'success' | 'error'
+    type: 'info' as 'info' | 'success' | 'error',
+    showExactSettingsAction: false,
   });
 
   const [completedPrayers, setCompletedPrayers] = useState<string[]>([]);
@@ -105,6 +114,7 @@ export const PrayerTimes: React.FC = () => {
   }, [currentDateKey]);
 
   const openAlarmSettings = (prayerName: string, prayerTime: string) => {
+      if (!isNativeAlarmsSupported) return;
       setActiveModalPrayer({ name: prayerName, time: cleanTimeString(prayerTime) });
   };
 
@@ -114,11 +124,21 @@ export const PrayerTimes: React.FC = () => {
       if (result.success) {
           if (vibrationEnabled && navigator.vibrate) navigator.vibrate(30);
           setActiveModalPrayer(null);
+          if (result.exactAlarmDisabled) {
+              setModalContent({
+                  title: "Tam Zamanlı Alarm İzni Kapalı",
+                  message: "Alarm kuruldu ancak cihazınızda 'Alarmlar ve hatırlatıcılar' tam zamanlı alarm izni kapalı. Bildirimin tam dakikasında çalması için ayarlardan izin verebilirsiniz.",
+                  type: "info",
+                  showExactSettingsAction: true,
+              });
+              setShowModal(true);
+          }
       } else {
           setModalContent({
               title: "Bildirim Ayarlanamadı",
               message: result.error || "Bir hata oluştu.",
-              type: "error"
+              type: "error",
+              showExactSettingsAction: false,
           });
           setShowModal(true);
       }
@@ -141,7 +161,8 @@ export const PrayerTimes: React.FC = () => {
         setModalContent({
             title: "Vakit Henüz Girmedi",
             message: `${prayerName} vakti girmeden tamamlandı olarak işaretleyemezsiniz.`,
-            type: "error"
+            type: "error",
+            showExactSettingsAction: false,
         });
         setShowModal(true);
         return;
@@ -225,7 +246,7 @@ export const PrayerTimes: React.FC = () => {
   ] : [];
 
   return (
-    <div ref={homeScrollRef} className="h-full overflow-y-auto px-4 pt-3.5 pb-8 space-y-4 no-scrollbar flex flex-col">
+    <div ref={homeScrollRef} className="h-full overflow-y-auto px-4 sm:px-5 pt-3.5 pb-8 space-y-4 no-scrollbar flex flex-col">
       {/* 1. Architectural Hero Countdown */}
       <CountdownTimer
         times={times}
@@ -237,7 +258,7 @@ export const PrayerTimes: React.FC = () => {
         onRefreshLocation={refreshLocation}
         onLocationClick={() =>
           openLocationPicker({
-            subtitle: 'Resmi Diyanet il ve ilçe seçin',
+            subtitle: 'Diyanet verilerine dayalı il ve ilçe seçin',
             reason: location.issue,
             highlightSearch: Boolean(location.issue),
           })
@@ -245,7 +266,7 @@ export const PrayerTimes: React.FC = () => {
       />
 
       {/* 2. Quick Access Control Strip (Limestone Textured Architectural Slabs) */}
-      <div className="grid grid-cols-4 gap-2.5 shrink-0">
+      <div className="grid grid-cols-2 min-[350px]:grid-cols-4 gap-2 sm:gap-3 shrink-0">
         {[
           { id: 'kuran', label: "Kur'an", icon: BookOpen, tab: AppTab.QURAN },
           { id: 'hadis', label: "Hadis", icon: Book, tab: AppTab.HADITH },
@@ -258,7 +279,7 @@ export const PrayerTimes: React.FC = () => {
               setActiveTab(link.tab);
               if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
             }}
-            className="min-h-[68px] flex flex-col items-center justify-center gap-1.5 limestone-surface bg-warm-50/90 dark:bg-slate-900/90 backdrop-blur-[12px] border border-limestone-200/10 rounded-[10px] px-2 py-2.5 arch-soft-shadow active:scale-[0.97] transition-all hover:border-emerald-500/45"
+            className="min-h-[64px] sm:min-h-[72px] flex flex-col items-center justify-center gap-1.5 limestone-surface bg-warm-50/90 dark:bg-slate-900/90 backdrop-blur-[12px] border border-limestone-200/10 rounded-[10px] px-2 py-2.5 arch-soft-shadow active:scale-[0.97] transition-all hover:border-emerald-500/45"
           >
             <AppIcon icon={link.icon} size={18} className="text-emerald-700 dark:text-emerald-400" />
             <span className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -320,16 +341,29 @@ export const PrayerTimes: React.FC = () => {
       {/* 3. Prayer Schedule Section Header */}
       {times && (
         <section className="space-y-2.5 shrink-0">
-          <div className="flex items-baseline justify-between px-0.5">
-            <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-100">
-              Günün Vakitleri
-            </h3>
-            <span className="text-xs text-slate-500 dark:text-slate-400 capitalize">
+          <div className="flex items-baseline justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                Günün Vakitleri
+              </h3>
+              {dataSource && (
+                <span className="px-2 py-0.5 rounded-[5px] bg-warm-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 text-[10px] font-medium text-slate-600 dark:text-slate-400 truncate">
+                  {dataSource === 'diyanet' ? 'Diyanet verisi' : 'Aladhan hesabı (Metot 13)'}
+                </span>
+              )}
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 capitalize whitespace-nowrap shrink-0">
               {todayFormatted}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          {!isNativeAlarmsSupported && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+              Alarmlar yalnızca mobil uygulamada çalışır.
+            </p>
+          )}
+
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3">
             {PRAYER_LIST.map((item) => {
               const isHighlighted = currentPrayerLabel === item.label;
               const isAlarmSet = alarms[item.label] || false;
@@ -344,54 +378,56 @@ export const PrayerTimes: React.FC = () => {
               return (
                 <div
                   key={item.label}
-                  className={`flex flex-col justify-between p-3.5 rounded-[10px] border transition-all arch-soft-shadow backdrop-blur-[12px] ${
+                  className={`flex flex-col justify-between p-3 sm:p-3.5 rounded-[10px] border transition-all arch-soft-shadow backdrop-blur-[12px] ${
                     isHighlighted
                       ? 'limestone-surface bg-emerald-600/95 dark:bg-emerald-800/60 border-limestone-200/10 text-white'
                       : 'limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border-limestone-200/10 text-slate-900 dark:text-slate-100'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center justify-between gap-1.5 mb-1.5">
                     <div className="flex items-center gap-1 min-w-0">
                       <span
-                        className={`text-xs font-medium ${
+                        className={`text-xs font-medium truncate ${
                           isHighlighted ? 'text-white/95' : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
                         {item.label}
                       </span>
                       {isHighlighted && (
-                        <span className="text-[11px] font-medium text-white/80 whitespace-nowrap">
+                        <span className="text-[11px] font-medium text-white/80 whitespace-nowrap shrink-0">
                           · Sıradaki
                         </span>
                       )}
                     </div>
 
-                    <button
-                      onClick={() => openAlarmSettings(item.label, item.time)}
-                      aria-label={`${item.label} bildirimi`}
-                      className={`min-w-[44px] min-h-[44px] -mr-2.5 -mt-2 flex items-center justify-center rounded-[8px] transition-colors active:scale-95 ${
-                        isHighlighted
-                          ? isAlarmSet
-                            ? 'text-white bg-white/15'
-                            : 'text-white/65 hover:text-white'
-                          : isAlarmSet
-                            ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30'
-                            : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                      }`}
-                    >
-                      <AppIcon icon={Bell} size={15} fill={isAlarmSet ? "currentColor" : "none"} />
-                    </button>
+                    {isNativeAlarmsSupported && (
+                      <button
+                        onClick={() => openAlarmSettings(item.label, item.time)}
+                        aria-label={`${item.label} bildirimi`}
+                        className={`min-w-[44px] min-h-[44px] -mr-2 -mt-2 flex items-center justify-center rounded-[8px] transition-colors active:scale-95 shrink-0 ${
+                          isHighlighted
+                            ? isAlarmSet
+                              ? 'text-white bg-white/15'
+                              : 'text-white/65 hover:text-white'
+                            : isAlarmSet
+                              ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30'
+                              : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                        }`}
+                      >
+                        <AppIcon icon={Bell} size={15} fill={isAlarmSet ? "currentColor" : "none"} />
+                      </button>
+                    )}
                   </div>
 
-                  <div className="flex items-end justify-between gap-2">
-                    <span className="font-mono text-2xl font-semibold tracking-tight tabular-nums leading-none">
+                  <div className="flex items-end justify-between gap-1.5">
+                    <span className="font-mono text-[clamp(1.25rem,5vw,1.55rem)] font-semibold tracking-tight tabular-nums leading-none">
                       {cleanTimeString(item.time)}
                     </span>
 
                     <button
                       onClick={() => handlePrayerComplete(item.label, item.time)}
                       aria-label={`${item.label} kılındı işaretle`}
-                      className={`min-w-[44px] min-h-[44px] -mr-2.5 -mb-2 rounded-[8px] flex items-center justify-center transition-all active:scale-95 ${
+                      className={`min-w-[44px] min-h-[44px] -mr-2 -mb-2 rounded-[8px] flex items-center justify-center transition-all active:scale-95 shrink-0 ${
                         isCompleted
                           ? isHighlighted
                             ? 'bg-white text-emerald-700'
@@ -427,38 +463,21 @@ export const PrayerTimes: React.FC = () => {
       {/* 5. Editorial Daily Wisdom Card */}
       <DailyWidget officialHijriDate={hijriDate} currentDateKey={currentDateKey} />
 
-      {/* Alarm Settings Sheet */}
-      <AnimatePresence>
+      {/* Alarm Settings Sheet (Portaled to document.body with internal scroll) */}
+      <PortalSheet
+        isOpen={Boolean(activeModalPrayer)}
+        onClose={() => setActiveModalPrayer(null)}
+        maxWidthClass="max-w-[480px] sm:max-w-[560px]"
+        heightClass="max-h-[min(86dvh,calc(var(--vvh,100dvh)-16px))]"
+        ariaLabel={activeModalPrayer ? `${activeModalPrayer.name} Bildirimi` : 'Vakit Bildirimi'}
+      >
         {activeModalPrayer && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="fixed inset-x-0 z-[200] flex items-end justify-center bg-black/50 backdrop-blur-sm"
-            style={{
-              top: 'var(--vv-offset-top, 0px)',
-              height: 'var(--vvh, 100dvh)',
-              paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-              paddingBottom: isKeyboardOpen
-                ? '0px'
-                : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-            }}
-            onClick={() => setActiveModalPrayer(null)}
-          >
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[430px] rounded-t-[16px] px-5 pt-3 pb-4 border-t border-limestone-200/10 arch-soft-shadow max-h-full overflow-y-auto no-scrollbar"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4" />
-
-              <div className="flex justify-between items-center mb-4">
-                <div>
-                  <h3 className="font-display text-xl font-medium text-slate-900 dark:text-slate-50">
+          <>
+            <div className="shrink-0 px-5 pt-3 pb-3 border-b border-slate-200/70 dark:border-slate-800/80">
+              <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+              <div className="flex justify-between items-center gap-3">
+                <div className="min-w-0">
+                  <h3 className="font-display text-lg sm:text-xl font-medium text-slate-900 dark:text-slate-50 truncate">
                     {activeModalPrayer.name} Bildirimi
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
@@ -466,22 +485,42 @@ export const PrayerTimes: React.FC = () => {
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setActiveModalPrayer(null)}
-                  className="min-w-[44px] min-h-[44px] rounded-xl bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300"
+                  aria-label="Kapat"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition-transform shrink-0"
                 >
                   <AppIcon icon={X} sizeName="sm" />
                 </button>
               </div>
+            </div>
 
-              <div className="space-y-1.5 mb-5">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-3.5 space-y-3">
+              {exactAlarmStatus !== 'granted' && exactAlarmStatus !== 'unsupported' && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 space-y-2">
+                  <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                    Tam zamanlı alarm izni kapalı görünüyor. Vaktin tam dakikasında çalması için Android ayarlarından izin verebilirsiniz.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openExactAlarmSettings}
+                    className="min-h-[38px] px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                  >
+                    Alarm İzni Ayarlarını Aç
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {ALARM_OPTIONS.map((opt) => {
                   const currentOffset = alarmOffsets[activeModalPrayer.name];
                   const isActive = alarms[activeModalPrayer.name] && currentOffset === opt.value;
                   return (
                     <button
                       key={opt.value}
+                      type="button"
                       onClick={() => handleConfigureAlarm(opt.value)}
-                      className={`w-full min-h-[48px] flex items-center justify-between px-4 rounded-xl border transition-colors active:scale-[0.99] ${
+                      className={`w-full min-h-[44px] sm:min-h-[48px] flex items-center justify-between px-4 py-2.5 rounded-xl border transition-colors active:scale-[0.99] ${
                         isActive
                           ? 'bg-emerald-600 border-emerald-600 text-white'
                           : 'bg-warm-200/70 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-emerald-500/40'
@@ -493,56 +532,66 @@ export const PrayerTimes: React.FC = () => {
                   );
                 })}
               </div>
+            </div>
 
-              {alarms[activeModalPrayer.name] && (
+            {alarms[activeModalPrayer.name] && (
+              <div className="shrink-0 px-5 pt-2.5 pb-4 border-t border-slate-200/70 dark:border-slate-800/80">
                 <button
+                  type="button"
                   onClick={handleDisableAlarm}
-                  className="w-full min-h-[48px] mb-2 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-medium text-sm border border-rose-200 dark:border-rose-900/40 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                  className="w-full min-h-[44px] sm:min-h-[48px] rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-medium text-sm border border-rose-200 dark:border-rose-900/40 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
                 >
                   <AppIcon icon={BellOff} sizeName="sm" /> Bildirimi Kapat
                 </button>
-              )}
-            </motion.div>
-          </motion.div>
+              </div>
+            )}
+          </>
         )}
-      </AnimatePresence>
+      </PortalSheet>
 
       {/* Feedback Modal */}
-      {showModal && (
-        <div
-          className="fixed inset-0 z-[250] flex items-center justify-center px-5 bg-black/55 backdrop-blur-sm"
-          style={{
-            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-          }}
-          onClick={() => setShowModal(false)}
-        >
-          <div
-            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[320px] rounded-[10px] p-6 text-center border border-limestone-200/10 arch-soft-shadow"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className={`mx-auto w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${
-              modalContent.type === 'error'
-                ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400'
-                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-            }`}>
-              <AppIcon icon={modalContent.type === 'error' ? AlertTriangle : Check} sizeName="lg" />
-            </div>
-            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
-              {modalContent.title}
-            </h3>
-            <p className="text-slate-600 dark:text-slate-400 text-sm mb-6 leading-relaxed">
-              {modalContent.message}
-            </p>
-            <button
-              onClick={() => setShowModal(false)}
-              className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm active:scale-[0.98] transition-all"
-            >
-              Anladım
-            </button>
-          </div>
+      <PortalDialog
+        isOpen={showModal}
+        onClose={() => setShowModal(false)}
+        maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+        panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[14px] p-6 text-center border border-limestone-200/10 arch-soft-shadow"
+        ariaLabel={modalContent.title || 'Bilgi'}
+      >
+        <div className={`mx-auto w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${
+          modalContent.type === 'error'
+            ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400'
+            : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+        }`}>
+          <AppIcon icon={modalContent.type === 'error' ? AlertTriangle : Check} sizeName="lg" />
         </div>
-      )}
+        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
+          {modalContent.title}
+        </h3>
+        <p className="text-slate-600 dark:text-slate-400 text-sm mb-6 leading-relaxed">
+          {modalContent.message}
+        </p>
+        <div className="space-y-2">
+          {modalContent.showExactSettingsAction && (
+            <button
+              type="button"
+              onClick={async () => {
+                setShowModal(false);
+                await openExactAlarmSettings();
+              }}
+              className="w-full min-h-[44px] bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-xl text-sm active:scale-[0.98] transition-all"
+            >
+              Ayarlara Git
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowModal(false)}
+            className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm active:scale-[0.98] transition-all"
+          >
+            Anladım
+          </button>
+        </div>
+      </PortalDialog>
     </div>
   );
 };

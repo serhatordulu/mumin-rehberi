@@ -6,14 +6,44 @@ interface PrayerTimesState {
   times: PrayerTimeData | null;
   nextDayImsak: string | null;
   hijriDate: string | null;
+  dataSource: 'diyanet' | 'aladhan' | null;
   loading: boolean;
   error: string | null;
   currentDateKey: string;
 }
 
+const VERIFY_THROTTLE_MS = 6 * 60 * 60 * 1000; // 6 saat
+const VERIFY_TS_STORAGE_KEY = 'diyanet_last_verify_ts_v1';
+
 const getTodayDateKey = (): string => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
+const getLastVerifyTimestamp = (districtId: string): number => {
+  if (typeof window === 'undefined' || !districtId) return 0;
+  try {
+    const raw = localStorage.getItem(VERIFY_TS_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const val = parsed?.[districtId];
+    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const saveLastVerifyTimestamp = (districtId: string, ts: number): void => {
+  if (typeof window === 'undefined' || !districtId) return;
+  try {
+    const raw = localStorage.getItem(VERIFY_TS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    const safeObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    safeObj[districtId] = ts;
+    localStorage.setItem(VERIFY_TS_STORAGE_KEY, JSON.stringify(safeObj));
+  } catch {
+    // Storage unavailable
+  }
 };
 
 export const usePrayerTimes = (coords: Coordinates | null, diyanetDistrictId?: string) => {
@@ -23,6 +53,7 @@ export const usePrayerTimes = (coords: Coordinates | null, diyanetDistrictId?: s
     times: null,
     nextDayImsak: null,
     hijriDate: null,
+    dataSource: null,
     loading: true,
     error: null,
     currentDateKey: dateKey,
@@ -84,33 +115,48 @@ export const usePrayerTimes = (coords: Coordinates | null, diyanetDistrictId?: s
         const result = await fetchDailyDiyanetTimes(coords, new Date(), diyanetDistrictId);
         if (!isMounted) return;
 
+        const resolvedSource: 'diyanet' | 'aladhan' =
+          result.source === 'aladhan' ? 'aladhan' : 'diyanet';
+
+        if (diyanetDistrictId && result.source === 'diyanet-live') {
+          saveLastVerifyTimestamp(diyanetDistrictId, Date.now());
+        }
+
         lastStateRef.current = { times: result.times, dateKey };
         setState({
           times: result.times,
           nextDayImsak: result.nextDayImsak,
           hijriDate: result.hijriDate,
+          dataSource: resolvedSource,
           loading: false,
           error: null,
           currentDateKey: dateKey,
         });
 
-        // Resmi Diyanet ilçe kodu varsa ve önbellekten geldiyse veya ön plana dönüşteyse canlı doğrulama yap
-        if (diyanetDistrictId && (result.source !== 'diyanet-live' || isSoftResume)) {
-          const verified = await verifyAndSyncDiyanetTimes(
-            diyanetDistrictId,
-            result.times,
-            result.nextDayImsak,
-            new Date(),
-            coords
-          );
-          if (isMounted && verified && (verified.changed || verified.hijriDate !== result.hijriDate)) {
-            lastStateRef.current = { times: verified.times, dateKey };
-            setState((prev) => ({
-              ...prev,
-              times: verified.times,
-              nextDayImsak: verified.nextDayImsak,
-              hijriDate: verified.hijriDate ?? prev.hijriDate,
-            }));
+        // Diyanet ilçe kodu varsa önbellekten geldiyse veya ön plana dönüşte (en fazla 6 saatte bir) canlı doğrulama yap
+        if (diyanetDistrictId && result.source !== 'diyanet-live') {
+          const lastVerifiedAt = getLastVerifyTimestamp(diyanetDistrictId);
+          const throttleElapsed = Date.now() - lastVerifiedAt >= VERIFY_THROTTLE_MS;
+
+          if ((!isSoftResume || throttleElapsed) && throttleElapsed) {
+            saveLastVerifyTimestamp(diyanetDistrictId, Date.now());
+            const verified = await verifyAndSyncDiyanetTimes(
+              diyanetDistrictId,
+              result.times,
+              result.nextDayImsak,
+              new Date(),
+              coords
+            );
+            if (isMounted && verified && (verified.changed || verified.hijriDate !== result.hijriDate)) {
+              lastStateRef.current = { times: verified.times, dateKey };
+              setState((prev) => ({
+                ...prev,
+                times: verified.times,
+                nextDayImsak: verified.nextDayImsak,
+                hijriDate: verified.hijriDate ?? prev.hijriDate,
+                dataSource: 'diyanet',
+              }));
+            }
           }
         }
       } catch {
@@ -118,7 +164,7 @@ export const usePrayerTimes = (coords: Coordinates | null, diyanetDistrictId?: s
           setState((prev) => ({
             ...prev,
             loading: false,
-            error: 'Diyanet vakit verileri alınamadı. İnternetinizi kontrol edin.',
+            error: 'Vakit verileri alınamadı. İnternetinizi kontrol edin.',
           }));
         }
       }

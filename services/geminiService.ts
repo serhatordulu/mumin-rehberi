@@ -14,12 +14,35 @@ export interface AskAssistantOptions {
 const REQUEST_TIMEOUT_MS = 35000;
 const STREAM_TIMEOUT_MS = 60000;
 
+export class GeminiServiceError extends Error {
+  status?: number;
+  fallbackEligible: boolean;
+
+  constructor(message: string, options?: { status?: number; fallbackEligible?: boolean }) {
+    super(message);
+    this.name = 'GeminiServiceError';
+    this.status = options?.status;
+    this.fallbackEligible = Boolean(options?.fallbackEligible);
+  }
+}
+
+const getMissingNativeEndpointMessage = (): string =>
+  'Mobil sürümde Dini Asistan sunucusu bağlı değil. Yayınlanan Vercel/sunucu adresini VITE_API_BASE_URL olarak tanımlayıp uygulamayı yeniden derleyin.';
+
+const getHttpErrorMessage = (status: number, serverError?: string): string => {
+  if (serverError) return serverError;
+  if (status === 404) {
+    return 'Dini Asistan sunucu servisi (/api) bulunamadı. Sunucu dağıtımını ve servis yapılandırmasını kontrol edin.';
+  }
+  return 'Bağlantı hatası oluştu.';
+};
+
 export const askIslamicQuestion = async (
   question: string,
   options?: AskAssistantOptions
 ): Promise<string> => {
   if (!isApiEndpointAvailable()) {
-    throw new Error('Mobil sürümde Dini Asistan için geçerli bir sunucu adresi yapılandırılmalıdır.');
+    throw new GeminiServiceError(getMissingNativeEndpointMessage());
   }
 
   const controller = new AbortController();
@@ -41,13 +64,15 @@ export const askIslamicQuestion = async (
 
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(payload?.error || 'Bağlantı hatası oluştu.');
+      throw new GeminiServiceError(getHttpErrorMessage(response.status, payload?.error), {
+        status: response.status,
+      });
     }
 
     return payload?.text || 'Cevap alınamadı.';
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('İstek zaman aşımına uğradı. Lütfen tekrar deneyin.');
+      throw new GeminiServiceError('İstek zaman aşımına uğradı. Lütfen tekrar deneyin.');
     }
     throw err;
   } finally {
@@ -61,7 +86,7 @@ export const askIslamicQuestionStream = async function* (
   options?: AskAssistantOptions
 ): AsyncGenerator<string, void, unknown> {
   if (!isApiEndpointAvailable()) {
-    throw new Error('Mobil sürümde Dini Asistan için geçerli bir sunucu adresi yapılandırılmalıdır.');
+    throw new GeminiServiceError(getMissingNativeEndpointMessage());
   }
 
   const controller = new AbortController();
@@ -83,11 +108,15 @@ export const askIslamicQuestionStream = async function* (
 
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      throw new Error(payload?.error || 'Bağlantı hatası oluştu.');
+      const isTransientStatus = response.status === 502 || response.status === 503 || response.status === 504;
+      throw new GeminiServiceError(getHttpErrorMessage(response.status, payload?.error), {
+        status: response.status,
+        fallbackEligible: isTransientStatus,
+      });
     }
 
     if (!response.body) {
-      throw new Error('Akış yanıtı başlatılamadı.');
+      throw new GeminiServiceError('Akış yanıtı başlatılamadı.', { fallbackEligible: true });
     }
 
     const reader = response.body.getReader();
@@ -120,7 +149,7 @@ export const askIslamicQuestionStream = async function* (
           }
 
           if (parsed.error) {
-            throw new Error(parsed.error);
+            throw new GeminiServiceError(parsed.error, { fallbackEligible: false });
           }
 
           if (parsed.text) {
@@ -140,7 +169,7 @@ export const askIslamicQuestionStream = async function* (
             parsed = null;
           }
           if (parsed?.error) {
-            throw new Error(parsed.error);
+            throw new GeminiServiceError(parsed.error, { fallbackEligible: false });
           }
           if (parsed?.text) {
             yield parsed.text;
@@ -155,7 +184,14 @@ export const askIslamicQuestionStream = async function* (
       if (options?.signal?.aborted) {
         return;
       }
-      throw new Error('Yanıt akışı zaman aşımına uğradı. Lütfen tekrar deneyin.');
+      throw new GeminiServiceError('Yanıt akışı zaman aşımına uğradı. Lütfen tekrar deneyin.', {
+        fallbackEligible: true,
+      });
+    }
+    if (err instanceof TypeError) {
+      throw new GeminiServiceError('Sunucuya bağlanılamadı. İnternet bağlantınızı kontrol edin.', {
+        fallbackEligible: true,
+      });
     }
     throw err;
   } finally {

@@ -14,7 +14,7 @@ interface AppContextType {
     activeTab: AppTab;
     setActiveTab: (tab: AppTab) => void;
     showMenu: boolean;
-    setShowMenu: (show: boolean) => void;
+    setShowMenu: React.Dispatch<React.SetStateAction<boolean>>;
     themeMode: ThemeMode;
     setThemeMode: (mode: ThemeMode) => void;
     isOnline: boolean;
@@ -55,7 +55,7 @@ const findCityByName = (rawName: string): City | undefined => {
 const isWithinTurkeyBounds = (lat: number, lon: number) =>
     lat >= 35.8 && lat <= 42.2 && lon >= 25.6 && lon <= 44.9;
 
-const DEFAULT_LOCATION_SUBTITLE = 'Resmi Diyanet il ve ilçe seçin';
+const DEFAULT_LOCATION_SUBTITLE = 'Diyanet verilerine dayalı il ve ilçe seçin';
 
 const mapGeolocationError = (err?: GeolocationPositionError | null): { reason: LocationIssueReason; message: string } => {
     if (!err) {
@@ -332,7 +332,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
             if (!response.ok) throw new Error('Geocoding failed');
             const data = await response.json();
-            const address = data?.address || {};
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                throw new Error('Geçersiz konum yanıtı');
+            }
+            const address = (data.address && typeof data.address === 'object' && !Array.isArray(data.address)) ? data.address : {};
             const district = address.town || address.city_district || address.district || address.county || "";
             const province = address.province || address.city || address.state || "";
             const countryCode = address.country_code;
@@ -519,11 +522,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
             if (!response.ok) throw new Error('Geocoding failed');
             const data = await response.json();
-            const parsedLat = Array.isArray(data) && data.length > 0 ? parseFloat(data[0].lat) : NaN;
-            const parsedLon = Array.isArray(data) && data.length > 0 ? parseFloat(data[0].lon) : NaN;
-            const coords = Number.isFinite(parsedLat) && Number.isFinite(parsedLon)
-                ? { latitude: parsedLat, longitude: parsedLon }
-                : { latitude: city.latitude, longitude: city.longitude };
+            const parsedLat = Array.isArray(data) && data.length > 0 && data[0] ? parseFloat(data[0].lat) : NaN;
+            const parsedLon = Array.isArray(data) && data.length > 0 && data[0] ? parseFloat(data[0].lon) : NaN;
+            const coords =
+                Number.isFinite(parsedLat) &&
+                Number.isFinite(parsedLon) &&
+                parsedLat >= -90 &&
+                parsedLat <= 90 &&
+                parsedLon >= -180 &&
+                parsedLon <= 180
+                    ? { latitude: parsedLat, longitude: parsedLon }
+                    : { latitude: city.latitude, longitude: city.longitude };
             const fullName = `${cleanDistrict}, ${city.name}`;
             saveAndApplyLocation({
                 name: fullName,
@@ -612,13 +621,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (savedLocation) {
             try {
                 const loc = JSON.parse(savedLocation);
+                if (!loc || typeof loc !== 'object' || Array.isArray(loc) || typeof loc.name !== 'string') {
+                    throw new Error('Invalid saved location');
+                }
                 setLocation({
                     name: loc.name,
-                    city: loc.city,
-                    district: loc.district,
-                    diyanetCityId: loc.diyanetCityId,
-                    diyanetDistrictId: loc.diyanetDistrictId,
-                    coords: loc.coords,
+                    city: typeof loc.city === 'string' ? loc.city : undefined,
+                    district: typeof loc.district === 'string' ? loc.district : undefined,
+                    diyanetCityId: typeof loc.diyanetCityId === 'string' ? loc.diyanetCityId : undefined,
+                    diyanetDistrictId: typeof loc.diyanetDistrictId === 'string' ? loc.diyanetDistrictId : undefined,
+                    coords:
+                        loc.coords &&
+                        typeof loc.coords.latitude === 'number' &&
+                        typeof loc.coords.longitude === 'number'
+                            ? loc.coords
+                            : null,
                     loading: false,
                     error: null
                 });

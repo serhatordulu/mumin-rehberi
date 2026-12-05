@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ChevronLeft, Info, TrendingUp, Globe, RefreshCcw, AlertTriangle, Check, X, RotateCcw } from './Icons';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog } from './PortalOverlay';
 import { buildApiUrl, isApiEndpointAvailable } from '../services/apiClient';
 
 const GoldIngotIcon = ({ size = 24, className = "" }) => (
@@ -42,6 +43,36 @@ const TurkishLiraIcon = ({ size = 24, className = "" }) => (
 );
 
 const GOLD_CACHE_KEY = 'zakat_last_gold_price';
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+const readCachedGoldPrice = (): { price: number; ts: number | null } => {
+    if (typeof window === 'undefined') return { price: 0, ts: null };
+    try {
+        const cached = localStorage.getItem(GOLD_CACHE_KEY);
+        if (!cached) return { price: 0, ts: null };
+        const trimmed = cached.trim();
+        if (trimmed.startsWith('{')) {
+            const parsed = JSON.parse(trimmed) as { price?: unknown; ts?: unknown };
+            const p = typeof parsed?.price === 'number' ? parsed.price : parseFloat(String(parsed?.price ?? '0'));
+            const ts = typeof parsed?.ts === 'number' && Number.isFinite(parsed.ts) ? parsed.ts : null;
+            return !isNaN(p) && p > 0 ? { price: p, ts } : { price: 0, ts: null };
+        }
+        const parsed = parseFloat(trimmed);
+        return !isNaN(parsed) && parsed > 0 ? { price: parsed, ts: null } : { price: 0, ts: null };
+    } catch {
+        return { price: 0, ts: null };
+    }
+};
+
+const formatGoldPriceAge = (ts: number | null): string | null => {
+    if (!ts) return null;
+    const diffMs = Math.max(0, Date.now() - ts);
+    const hours = Math.floor(diffMs / (1000 * 60 * 60));
+    if (hours < 1) return 'Fiyat 1 saatten kısa süre önce alındı';
+    if (hours < 24) return `Fiyat ${hours} saat önce alındı`;
+    const days = Math.floor(hours / 24);
+    return `Fiyat ${days} gün önce alındı`;
+};
 
 export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     const { vibrationEnabled, registerBackHandler } = useApp();
@@ -50,16 +81,9 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
     const [foreignCurrency, setForeignCurrency] = useState<number>(0);
     const [debts, setDebts] = useState<number>(0);
 
-    const [goldPrice, setGoldPrice] = useState<number>(() => {
-        if (typeof window === 'undefined') return 0;
-        try {
-            const cached = localStorage.getItem(GOLD_CACHE_KEY);
-            const parsed = cached ? parseFloat(cached) : 0;
-            return !isNaN(parsed) && parsed > 0 ? parsed : 0;
-        } catch {
-            return 0;
-        }
-    });
+    const initialCache = readCachedGoldPrice();
+    const [goldPrice, setGoldPrice] = useState<number>(initialCache.price);
+    const [priceTimestamp, setPriceTimestamp] = useState<number | null>(initialCache.ts);
     const [priceSource, setPriceSource] = useState<'live' | 'cached' | 'manual' | 'error'>('cached');
     const [loadingGold, setLoadingGold] = useState(false);
 
@@ -97,12 +121,13 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         return isNaN(parsed) ? 0 : parsed;
     };
 
-    const persistGoldPrice = (price: number) => {
+    const persistGoldPrice = (price: number, ts = Date.now()) => {
         try {
-            localStorage.setItem(GOLD_CACHE_KEY, String(price));
+            localStorage.setItem(GOLD_CACHE_KEY, JSON.stringify({ price, ts }));
         } catch {
             // Storage unavailable
         }
+        return ts;
     };
 
     const fetchGoldPrice = async () => {
@@ -118,16 +143,19 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
                 });
                 if (serverRes.ok) {
                     const payload = await serverRes.json();
-                    const parsedPrice = typeof payload?.price === 'number'
-                        ? payload.price
-                        : parsePrice(payload?.price);
-                    if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
-                        persistGoldPrice(parsedPrice);
-                        if (isMountedRef.current) {
-                            setGoldPrice(parsedPrice);
-                            setPriceSource('live');
+                    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+                        const parsedPrice = typeof payload.price === 'number'
+                            ? payload.price
+                            : parsePrice(payload.price);
+                        if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
+                            const ts = persistGoldPrice(parsedPrice);
+                            if (isMountedRef.current) {
+                                setGoldPrice(parsedPrice);
+                                setPriceTimestamp(ts);
+                                setPriceSource('live');
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
             }
@@ -138,32 +166,30 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
 
             if (response.ok) {
                 const data = await response.json();
-                const gold = data["Gram Altın"] || data["GRA"] || data["gram-altin"] || data["altin-gram"];
-                if (gold) {
-                    const price = gold.Satış || gold.Selling || gold.satis;
-                    const parsedPrice = parsePrice(price);
-                    if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
-                        persistGoldPrice(parsedPrice);
-                        if (isMountedRef.current) {
-                            setGoldPrice(parsedPrice);
-                            setPriceSource('live');
+                if (data && typeof data === 'object' && !Array.isArray(data)) {
+                    const gold = data["Gram Altın"] || data["GRA"] || data["gram-altin"] || data["altin-gram"];
+                    if (gold && typeof gold === 'object') {
+                        const price = gold.Satış || gold.Selling || gold.satis;
+                        const parsedPrice = parsePrice(price);
+                        if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
+                            const ts = persistGoldPrice(parsedPrice);
+                            if (isMountedRef.current) {
+                                setGoldPrice(parsedPrice);
+                                setPriceTimestamp(ts);
+                                setPriceSource('live');
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
             }
             throw new Error("Canlı altın kuru alınamadı");
         } catch {
-            let cachedVal = 0;
-            try {
-                const cachedRaw = localStorage.getItem(GOLD_CACHE_KEY);
-                cachedVal = cachedRaw ? parseFloat(cachedRaw) : 0;
-            } catch {
-                cachedVal = 0;
-            }
+            const cached = readCachedGoldPrice();
             if (isMountedRef.current) {
-                if (!isNaN(cachedVal) && cachedVal >= 100 && cachedVal <= 1000000) {
-                    setGoldPrice(cachedVal);
+                if (cached.price >= 100 && cached.price <= 1000000) {
+                    setGoldPrice(cached.price);
+                    setPriceTimestamp(cached.ts);
                     setPriceSource('cached');
                 } else {
                     setPriceSource('error');
@@ -222,11 +248,17 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         return new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(amount) + " TL";
     };
 
+    const cachedAgeLabel = formatGoldPriceAge(priceTimestamp);
+    const isCachedPriceStale =
+        priceSource === 'cached' &&
+        goldPrice > 0 &&
+        (!priceTimestamp || Date.now() - priceTimestamp > TWENTY_FOUR_HOURS_MS);
+
     const statusLabel =
         priceSource === 'live'
             ? 'Canlı piyasa fiyatı'
             : priceSource === 'cached'
-                ? 'Son kayıtlı fiyat'
+                ? cachedAgeLabel || 'Son kayıtlı fiyat'
                 : priceSource === 'error'
                     ? 'Fiyat alınamadı · Manuel girin'
                     : 'Manuel giriş';
@@ -324,55 +356,77 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
                             )}
                         </div>
                     </div>
+
+                    <p
+                        className={`mt-3 text-[11px] leading-relaxed text-center ${
+                            result?.isEligible ? 'text-emerald-100/90' : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                    >
+                        Bu hesap bilgilendirme amaçlıdır, kesin hüküm için bir âlime/müftülüğe danışın.
+                    </p>
                 </div>
 
                 {/* Live Gold Price */}
-                <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 p-3.5 rounded-[10px] border border-limestone-200/10 arch-soft-shadow flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                        <div
-                            className={`w-9 h-9 rounded-[7px] flex items-center justify-center shrink-0 ${
-                                priceSource === 'error'
-                                    ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400'
-                                    : 'bg-gold-500/15 text-gold-500 dark:text-gold-400'
-                            }`}
-                        >
-                            {priceSource === 'error' ? <AlertTriangle size={17} /> : <TrendingUp size={17} />}
+                <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 p-3.5 rounded-[10px] border border-limestone-200/10 arch-soft-shadow space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div
+                                className={`w-9 h-9 rounded-[7px] flex items-center justify-center shrink-0 ${
+                                    priceSource === 'error'
+                                        ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400'
+                                        : 'bg-gold-500/15 text-gold-500 dark:text-gold-400'
+                                }`}
+                            >
+                                {priceSource === 'error' ? <AlertTriangle size={17} /> : <TrendingUp size={17} />}
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">Gram Altın</p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {statusLabel}
+                                </p>
+                            </div>
                         </div>
-                        <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">Gram Altın</p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                {statusLabel}
-                            </p>
+                        <div className="flex items-center gap-2 shrink-0">
+                            <input
+                                type="number"
+                                inputMode="decimal"
+                                enterKeyHint="done"
+                                min="0"
+                                value={goldPrice === 0 ? '' : goldPrice}
+                                onFocus={(e) => {
+                                    const t = e.currentTarget;
+                                    setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
+                                }}
+                                onChange={(e) => {
+                                    const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                    setGoldPrice(val);
+                                    if (val > 0) {
+                                        const ts = persistGoldPrice(val);
+                                        setPriceTimestamp(ts);
+                                    }
+                                    setPriceSource('manual');
+                                }}
+                                className="w-24 min-h-[44px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 rounded-[8px] py-1.5 px-2.5 text-right font-mono font-semibold text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600 tabular-nums"
+                                placeholder="Fiyat"
+                            />
+                            <button
+                                onClick={fetchGoldPrice}
+                                aria-label="Altın fiyatını güncelle"
+                                className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center active:scale-95 transition-transform"
+                            >
+                                <RefreshCcw size={15} className={loadingGold ? "animate-spin" : ""} />
+                            </button>
                         </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                        <input
-                            type="number"
-                            inputMode="decimal"
-                            enterKeyHint="done"
-                            min="0"
-                            value={goldPrice === 0 ? '' : goldPrice}
-                            onFocus={(e) => {
-                                const t = e.currentTarget;
-                                setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
-                            }}
-                            onChange={(e) => {
-                                const val = Math.max(0, parseFloat(e.target.value) || 0);
-                                setGoldPrice(val);
-                                if (val > 0) persistGoldPrice(val);
-                                setPriceSource('manual');
-                            }}
-                            className="w-24 min-h-[44px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 rounded-[8px] py-1.5 px-2.5 text-right font-mono font-semibold text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600 tabular-nums"
-                            placeholder="Fiyat"
-                        />
-                        <button
-                            onClick={fetchGoldPrice}
-                            aria-label="Altın fiyatını güncelle"
-                            className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center active:scale-95 transition-transform"
-                        >
-                            <RefreshCcw size={15} className={loadingGold ? "animate-spin" : ""} />
-                        </button>
-                    </div>
+
+                    {isCachedPriceStale && (
+                        <div className="flex items-start gap-2 px-2.5 py-2 rounded-[8px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+                            <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                            <span>
+                                Kayıtlı altın fiyatı 24 saatten eski olabilir. Güncel piyasa fiyatını yenileyin veya manuel girin.
+                            </span>
+                        </div>
+                    )}
                 </div>
 
                 {/* Inputs */}
@@ -453,71 +507,58 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
                     <RotateCcw size={14} /> Bilgileri Sıfırla
                 </button>
 
-                {showResetModal && (
-                    <div
-                        className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm animate-fade-in"
-                        style={{
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                        }}
-                        onClick={() => setShowResetModal(false)}
-                    >
-                        <div
-                            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 animate-scale-up"
-                            onClick={e => e.stopPropagation()}
+                <PortalDialog
+                    isOpen={showResetModal}
+                    onClose={() => setShowResetModal(false)}
+                    maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                    panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10"
+                    ariaLabel="Bilgileri Sıfırla"
+                >
+                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
+                        Bilgileri Sıfırla
+                    </h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 mb-5 leading-relaxed">
+                        Girdiğiniz nakit, altın, döviz ve borç değerleri sıfırlanacaktır.
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                        <button
+                            type="button"
+                            onClick={() => setShowResetModal(false)}
+                            className="min-h-[44px] py-2.5 bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-[8px] font-semibold text-sm"
                         >
-                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
-                                Bilgileri Sıfırla
-                            </h3>
-                            <p className="text-sm text-slate-600 dark:text-slate-400 mb-5 leading-relaxed">
-                                Girdiğiniz nakit, altın, döviz ve borç değerleri sıfırlanacaktır.
-                            </p>
-                            <div className="grid grid-cols-2 gap-3">
-                                <button
-                                    onClick={() => setShowResetModal(false)}
-                                    className="min-h-[44px] py-2.5 bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-[8px] font-semibold text-sm"
-                                >
-                                    Vazgeç
-                                </button>
-                                <button
-                                    onClick={handleReset}
-                                    className="min-h-[44px] py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-[8px] font-semibold text-sm"
-                                >
-                                    Sıfırla
-                                </button>
-                            </div>
-                        </div>
+                            Vazgeç
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleReset}
+                            className="min-h-[44px] py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-[8px] font-semibold text-sm"
+                        >
+                            Sıfırla
+                        </button>
                     </div>
-                )}
+                </PortalDialog>
 
-                {showInfo && (
-                    <div
-                        className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm animate-fade-in"
-                        style={{
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                        }}
+                <PortalDialog
+                    isOpen={showInfo}
+                    onClose={() => setShowInfo(false)}
+                    maxWidthClass="max-w-[340px] sm:max-w-[400px]"
+                    panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10"
+                    ariaLabel="Zekât Hakkında"
+                >
+                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
+                        Zekât Hakkında
+                    </h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 mb-5 leading-relaxed">
+                        Zekât, hicrî yıl üzerinden bir yıl geçmiş, nisap miktarına (Diyanet ölçütü 80.18 gr altın) ulaşan ve borçlar düşüldükten sonra kalan malın %2,5&apos;inin (kırkta bir) ihtiyaç sahiplerine verilmesidir.
+                    </p>
+                    <button
+                        type="button"
                         onClick={() => setShowInfo(false)}
+                        className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[8px] font-semibold text-sm"
                     >
-                        <div
-                            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 animate-scale-up"
-                            onClick={e => e.stopPropagation()}
-                        >
-                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
-                                Zekât Hakkında
-                            </h3>
-                            <p className="text-sm text-slate-600 dark:text-slate-400 mb-5 leading-relaxed">
-                                Zekât, hicrî yıl üzerinden bir yıl geçmiş, nisap miktarına (Diyanet ölçütü 80.18 gr altın) ulaşan ve borçlar düşüldükten sonra kalan malın %2,5&apos;inin (kırkta bir) ihtiyaç sahiplerine verilmesidir.
-                            </p>
-                            <button
-                                onClick={() => setShowInfo(false)}
-                                className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[8px] font-semibold text-sm"
-                            >
-                                Anlaşıldı
-                            </button>
-                        </div>
-                    </div>
-                )}
+                        Anlaşıldı
+                    </button>
+                </PortalDialog>
             </div>
         </div>
     );

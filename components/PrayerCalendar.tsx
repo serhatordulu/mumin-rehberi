@@ -88,6 +88,17 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
     year: 'numeric',
   });
 
+  const hasDiyanet = monthlyData.some((d) => d.source === 'diyanet');
+  const hasAladhan = monthlyData.some((d) => d.source === 'aladhan');
+  const sourceBadgeLabel =
+    hasDiyanet && hasAladhan
+      ? 'Kaynak: Diyanet verisi ve Aladhan hesabı (Metot 13)'
+      : hasDiyanet
+        ? 'Kaynak: Diyanet verisi'
+        : hasAladhan
+          ? 'Kaynak: Aladhan hesabı (Metot 13)'
+          : null;
+
   return (
     <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950 overflow-hidden">
       {/* Header */}
@@ -179,8 +190,8 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] border border-limestone-200/10 arch-soft-shadow overflow-hidden">
-              <table className="w-full table-fixed border-collapse">
+            <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] border border-limestone-200/10 arch-soft-shadow overflow-x-auto no-scrollbar">
+              <table className="w-full min-w-[330px] table-fixed border-collapse">
                 <thead>
                   <tr className="bg-warm-100/70 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                     <th className="w-[14%] py-2.5 px-1 text-center">Gün</th>
@@ -270,10 +281,18 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
               </table>
             </div>
 
+            {sourceBadgeLabel && (
+              <div className="flex justify-end px-0.5">
+                <span className="inline-flex items-center px-2.5 py-1 rounded-[7px] bg-warm-50/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  {sourceBadgeLabel}
+                </span>
+              </div>
+            )}
+
             <div className="flex items-start gap-3 limestone-surface bg-warm-50/90 dark:bg-slate-900/90 p-4 rounded-[10px] border border-limestone-200/10 arch-soft-shadow">
               <Info size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Türkiye içi seçili ilçeniz için resmi Diyanet imsakiye saatleri esas alınır; kapsam dışındaki tarihler ve konumlar için Diyanet Metot 13 hesaplaması kullanılır.
+                Türkiye içi seçili ilçeniz için Diyanet verilerine dayalı imsakiye saatleri esas alınır; kapsam dışındaki tarihler ve konumlar için Aladhan Diyanet Metot 13 hesaplaması kullanılır.
               </p>
             </div>
           </div>

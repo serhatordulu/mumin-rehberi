@@ -16,6 +16,7 @@ import {
 import { checkHadithDataExists, saveHadithsToDB, getHadithsByPage, searchHadiths, clearHadithDB } from '../services/db';
 import { Share } from '@capacitor/share';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog } from './PortalOverlay';
 import { recordReadingActivity } from '../services/statsService';
 
 const API_URL = "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/tur-bukhari.json";
@@ -158,14 +159,29 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 
             const json = await response.json();
 
-            if (!json?.hadiths || !Array.isArray(json.hadiths) || json.hadiths.length === 0) {
+            if (!json || typeof json !== 'object' || Array.isArray(json) || !Array.isArray(json.hadiths)) {
                 throw new Error("Veri formatı hatalı.");
             }
 
-            setDownloadStep(`Veritabanına işleniyor (${json.hadiths.length} hadis)...`);
+            const validHadiths = json.hadiths.filter(
+                (item: any) =>
+                    item &&
+                    typeof item === 'object' &&
+                    !Array.isArray(item) &&
+                    (typeof item.hadithnumber === 'number' ||
+                        (typeof item.hadithnumber === 'string' && item.hadithnumber.trim() !== '')) &&
+                    typeof item.text === 'string' &&
+                    item.text.trim().length > 0
+            );
+
+            if (validHadiths.length === 0) {
+                throw new Error("Geçerli hadis verisi bulunamadı.");
+            }
+
+            setDownloadStep(`Veritabanına işleniyor (${validHadiths.length} hadis)...`);
             setDownloadProgress(70);
 
-            await saveHadithsToDB(json.hadiths);
+            await saveHadithsToDB(validHadiths);
             if (!isMountedRef.current) return;
 
             setDownloadProgress(100);
@@ -450,47 +466,41 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </div>
 
             {/* Reset Confirmation Modal */}
-            {showResetModal && (
-                <div
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm animate-fade-in px-4"
-                    style={{
-                        paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                        paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                    }}
-                    onClick={() => setShowResetModal(false)}
-                >
-                    <div
-                        className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 animate-scale-up"
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <div className="flex flex-col items-center text-center mb-5">
-                            <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-[10px] flex items-center justify-center mb-4">
-                                <AlertTriangle size={26} />
-                            </div>
-                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
-                                Arşiv Silinsin mi?
-                            </h3>
-                            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                                Cihazınıza indirilen hadis veritabanı kaldırılacak. İstediğiniz zaman tekrar indirebilirsiniz.
-                            </p>
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <button
-                                onClick={() => setShowResetModal(false)}
-                                className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
-                            >
-                                Vazgeç
-                            </button>
-                            <button
-                                onClick={confirmResetData}
-                                className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
-                            >
-                                Evet, Sil
-                            </button>
-                        </div>
+            <PortalDialog
+                isOpen={showResetModal}
+                onClose={() => setShowResetModal(false)}
+                maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10"
+                ariaLabel="Arşiv Silinsin mi?"
+            >
+                <div className="flex flex-col items-center text-center mb-5">
+                    <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-[10px] flex items-center justify-center mb-4">
+                        <AlertTriangle size={26} />
                     </div>
+                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+                        Arşiv Silinsin mi?
+                    </h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Cihazınıza indirilen hadis veritabanı kaldırılacak. İstediğiniz zaman tekrar indirebilirsiniz.
+                    </p>
                 </div>
-            )}
+                <div className="grid grid-cols-2 gap-3">
+                    <button
+                        type="button"
+                        onClick={() => setShowResetModal(false)}
+                        className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
+                    >
+                        Vazgeç
+                    </button>
+                    <button
+                        type="button"
+                        onClick={confirmResetData}
+                        className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
+                    >
+                        Evet, Sil
+                    </button>
+                </div>
+            </PortalDialog>
         </div>
     );
 };

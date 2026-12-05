@@ -1,5 +1,6 @@
 import { Coordinates, DiyanetDistrict, PrayerTimeData } from '../types';
 import { formatTurkishTitleCase, getDistrictsForCity, normalizeTurkishSearch } from '../data/turkey_data';
+import { getPrayerCache, setPrayerCache } from './db';
 
 export interface MonthlyPrayerDay {
   dayNum: number;
@@ -7,12 +8,19 @@ export interface MonthlyPrayerDay {
   hijri: string;
   hijriMonthTr: string;
   timings: PrayerTimeData;
+  source: 'diyanet' | 'aladhan';
+}
+
+export interface MultiDayPrayerEntry {
+  date: Date;
+  times: PrayerTimeData;
+  source: 'diyanet' | 'aladhan';
 }
 
 interface DiyanetApiDistrictRaw {
   IlceAdi: string;
   IlceAdiEn?: string;
-  IlceID: string;
+  IlceID: string | number;
 }
 
 interface DiyanetApiVakitRaw {
@@ -28,6 +36,8 @@ interface DiyanetApiVakitRaw {
 
 const DIYANET_API_BASE = 'https://ezanvakti.emushaf.net';
 const ALADHAN_METHOD = 13;
+const DISTRICTS_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const CALENDAR_TTL_MS = 45 * 24 * 60 * 60 * 1000;
 
 const memoryCalendarCache = new Map<string, any[]>();
 const memoryDistrictsCache = new Map<string, DiyanetDistrict[]>();
@@ -48,6 +58,9 @@ const HIJRI_MONTHS_TR: Record<number, string> = {
   12: 'Zilhicce',
 };
 
+const isWithinTurkeyBounds = (lat: number, lon: number): boolean =>
+  lat >= 35.8 && lat <= 42.2 && lon >= 25.6 && lon <= 44.9;
+
 const getAladhanCacheKey = (year: number, month: number, coords: Coordinates) => {
   const lat = coords.latitude.toFixed(3);
   const lon = coords.longitude.toFixed(3);
@@ -63,7 +76,118 @@ const formatDateDot = (date: Date): string => {
 
 export const cleanTimeString = (timeStr?: string): string => {
   if (!timeStr) return '00:00';
-  return timeStr.split(' ')[0];
+  return String(timeStr).trim().split(' ')[0];
+};
+
+const isValidTimeString = (val: unknown): val is string =>
+  typeof val === 'string' && /^\d{1,2}:\d{2}(\s.*)?$/.test(val.trim());
+
+const isValidDiyanetDistrictArray = (rawList: unknown): rawList is DiyanetApiDistrictRaw[] => {
+  if (!Array.isArray(rawList) || rawList.length === 0) return false;
+  return rawList.some(
+    (item) =>
+      item &&
+      typeof item === 'object' &&
+      (typeof (item as DiyanetApiDistrictRaw).IlceID === 'string' ||
+        typeof (item as DiyanetApiDistrictRaw).IlceID === 'number') &&
+      typeof (item as DiyanetApiDistrictRaw).IlceAdi === 'string' &&
+      (item as DiyanetApiDistrictRaw).IlceAdi.trim().length > 0
+  );
+};
+
+const isValidDiyanetVakitArray = (rows: unknown): rows is DiyanetApiVakitRaw[] => {
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  return rows.every(
+    (row) =>
+      row &&
+      typeof row === 'object' &&
+      typeof (row as DiyanetApiVakitRaw).MiladiTarihKisa === 'string' &&
+      /^\d{2}\.\d{2}\.\d{4}$/.test((row as DiyanetApiVakitRaw).MiladiTarihKisa) &&
+      isValidTimeString((row as DiyanetApiVakitRaw).Imsak) &&
+      isValidTimeString((row as DiyanetApiVakitRaw).Gunes) &&
+      isValidTimeString((row as DiyanetApiVakitRaw).Ogle) &&
+      isValidTimeString((row as DiyanetApiVakitRaw).Ikindi) &&
+      isValidTimeString((row as DiyanetApiVakitRaw).Aksam) &&
+      isValidTimeString((row as DiyanetApiVakitRaw).Yatsi)
+  );
+};
+
+const isValidAladhanCalendarArray = (data: unknown): data is any[] => {
+  if (!Array.isArray(data) || data.length === 0) return false;
+  return data.every(
+    (day) =>
+      day &&
+      typeof day === 'object' &&
+      day.timings &&
+      typeof day.timings === 'object' &&
+      isValidTimeString(day.timings.Fajr) &&
+      isValidTimeString(day.timings.Dhuhr) &&
+      isValidTimeString(day.timings.Asr) &&
+      isValidTimeString(day.timings.Maghrib) &&
+      isValidTimeString(day.timings.Isha) &&
+      day.date?.gregorian?.day
+  );
+};
+
+// Yabancı saat dilimindeki (meta.timezone) "HH:mm" vaktini cihaz yerel saat dilimine çevirir
+const convertTimeFromTimezoneToDevice = (
+  timeStr: string | undefined,
+  year: number,
+  month: number,
+  day: number,
+  sourceTimezone?: string
+): string => {
+  const cleaned = cleanTimeString(timeStr);
+  if (!sourceTimezone || !/^\d{1,2}:\d{2}$/.test(cleaned)) {
+    return cleaned;
+  }
+
+  try {
+    const deviceTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (deviceTimezone && deviceTimezone === sourceTimezone) {
+      return cleaned;
+    }
+
+    const [hourStr, minuteStr] = cleaned.split(':');
+    const hour = Number(hourStr);
+    const minute = Number(minuteStr);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return cleaned;
+
+    const getWallParts = (utcMs: number, tz: string) => {
+      const dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const parts = dtf.formatToParts(new Date(utcMs));
+      const map: Record<string, number> = {};
+      for (const p of parts) {
+        if (p.type !== 'literal') {
+          map[p.type] = Number(p.value);
+        }
+      }
+      const h = map.hour === 24 ? 0 : map.hour;
+      return Date.UTC(map.year, map.month - 1, map.day, h, map.minute, 0, 0);
+    };
+
+    const targetWallMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+    const offsetAtGuess = getWallParts(targetWallMs, sourceTimezone) - targetWallMs;
+    let candidateUtcMs = targetWallMs - offsetAtGuess;
+    const refinedOffset = getWallParts(candidateUtcMs, sourceTimezone) - candidateUtcMs;
+    candidateUtcMs = targetWallMs - refinedOffset;
+
+    const deviceDate = new Date(candidateUtcMs);
+    if (Number.isNaN(deviceDate.getTime())) return cleaned;
+    const hh = String(deviceDate.getHours()).padStart(2, '0');
+    const mm = String(deviceDate.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  } catch {
+    return cleaned;
+  }
 };
 
 export const getTurkishHijriMonth = (monthNumber?: number | string, fallbackEn?: string): string => {
@@ -88,7 +212,7 @@ const fetchWithTimeout = async (
   }
 };
 
-// Resmi Diyanet İlçe Listesi (SehirID -> DiyanetDistrict[])
+// Diyanet ilçe listesi (SehirID -> DiyanetDistrict[])
 export const fetchDiyanetDistricts = async (
   diyanetCityId?: string,
   fallbackCityName?: string
@@ -107,35 +231,36 @@ export const fetchDiyanetDistricts = async (
 
   const storageKey = `diyanet_districts_v1_${diyanetCityId}`;
   try {
-    const cachedRaw = localStorage.getItem(storageKey);
-    if (cachedRaw) {
-      const parsed = JSON.parse(cachedRaw);
-      if (parsed && Array.isArray(parsed.data) && parsed.data.length > 0 && Date.now() - (parsed.ts || 0) < 1000 * 60 * 60 * 24 * 14) {
-        memoryDistrictsCache.set(diyanetCityId, parsed.data);
-        return parsed.data;
-      }
+    const cachedEntry = await getPrayerCache<DiyanetDistrict[]>(storageKey);
+    if (cachedEntry && Array.isArray(cachedEntry.data) && cachedEntry.data.length > 0) {
+      memoryDistrictsCache.set(diyanetCityId, cachedEntry.data);
+      return cachedEntry.data;
     }
   } catch {
-    // Storage unavailable
+    // IndexedDB unavailable
   }
 
   try {
     const response = await fetchWithTimeout(`${DIYANET_API_BASE}/ilceler/${diyanetCityId}`, 7000);
     if (!response.ok) throw new Error('İlçe listesi alınamadı');
-    const rawList: DiyanetApiDistrictRaw[] = await response.json();
-    if (!Array.isArray(rawList) || rawList.length === 0) throw new Error('Boş ilçe listesi');
+    const rawList: unknown = await response.json();
+    if (!isValidDiyanetDistrictArray(rawList)) throw new Error('İlçe veri formatı geçersiz');
 
     const normalizedCity = normalizeTurkishSearch(fallbackCityName || '');
-    const mapped: DiyanetDistrict[] = rawList.map((item) => {
-      const formatted = formatTurkishTitleCase(item.IlceAdi);
-      const isCenter = Boolean(normalizedCity && normalizeTurkishSearch(formatted) === normalizedCity);
-      return {
-        id: String(item.IlceID),
-        name: isCenter ? `${formatted} (Merkez)` : formatted,
-        nameEn: item.IlceAdiEn,
-        isCenter,
-      };
-    });
+    const mapped: DiyanetDistrict[] = rawList
+      .filter((item) => item && typeof item.IlceAdi === 'string' && item.IlceAdi.trim().length > 0)
+      .map((item) => {
+        const formatted = formatTurkishTitleCase(item.IlceAdi);
+        const isCenter = Boolean(normalizedCity && normalizeTurkishSearch(formatted) === normalizedCity);
+        return {
+          id: String(item.IlceID),
+          name: isCenter ? `${formatted} (Merkez)` : formatted,
+          nameEn: item.IlceAdiEn,
+          isCenter,
+        };
+      });
+
+    if (mapped.length === 0) throw new Error('Boş ilçe listesi');
 
     mapped.sort((a, b) => {
       if (a.isCenter && !b.isCenter) return -1;
@@ -144,11 +269,7 @@ export const fetchDiyanetDistricts = async (
     });
 
     memoryDistrictsCache.set(diyanetCityId, mapped);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify({ ts: Date.now(), data: mapped }));
-    } catch {
-      // Quota error
-    }
+    await setPrayerCache(storageKey, mapped, DISTRICTS_TTL_MS);
     return mapped;
   } catch {
     return getDistrictsForCity(fallbackCityName || '').map((name) => ({
@@ -182,16 +303,17 @@ const fetchDiyanetVakitlerWithSource = async (
 
   const storageKey = `diyanet_vakitler_v1_${diyanetDistrictId}`;
   try {
-    const cachedRaw = localStorage.getItem(storageKey);
-    if (cachedRaw) {
-      const parsed = JSON.parse(cachedRaw);
-      if (Array.isArray(parsed) && parsed.some((row: DiyanetApiVakitRaw) => row.MiladiTarihKisa === todayDot)) {
-        memoryVakitlerCache.set(diyanetDistrictId, parsed);
-        return { rows: parsed, fromCache: true };
-      }
+    const cachedEntry = await getPrayerCache<DiyanetApiVakitRaw[]>(storageKey);
+    if (
+      cachedEntry &&
+      isValidDiyanetVakitArray(cachedEntry.data) &&
+      cachedEntry.data.some((row) => row.MiladiTarihKisa === todayDot)
+    ) {
+      memoryVakitlerCache.set(diyanetDistrictId, cachedEntry.data);
+      return { rows: cachedEntry.data, fromCache: true };
     }
   } catch {
-    // Ignore storage read error
+    // Ignore cache read error
   }
 
   const response = await fetchWithTimeout(
@@ -200,25 +322,21 @@ const fetchDiyanetVakitlerWithSource = async (
     { cache: 'no-store' }
   );
   if (!response.ok) {
-    throw new Error('Resmi Diyanet vakit verisi alınamadı.');
+    throw new Error('Diyanet verilerine dayalı vakitler alınamadı.');
   }
 
-  const rows: DiyanetApiVakitRaw[] = await response.json();
-  if (!Array.isArray(rows) || rows.length === 0) {
-    throw new Error('Diyanet vakit listesi boş.');
+  const rows: unknown = await response.json();
+  if (!isValidDiyanetVakitArray(rows)) {
+    throw new Error('Diyanet vakit verisi formatı geçersiz.');
   }
 
   memoryVakitlerCache.set(diyanetDistrictId, rows);
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(rows));
-  } catch {
-    // Storage quota full
-  }
+  await setPrayerCache(storageKey, rows, CALENDAR_TTL_MS);
 
   return { rows, fromCache: false };
 };
 
-// Resmi Diyanet Aylık/30 Günlük Vakit Tablosu (IlceID)
+// Diyanet verilerine dayalı Aylık/30 Günlük Vakit Tablosu (IlceID)
 export const fetchDiyanetVakitlerRaw = async (
   diyanetDistrictId: string
 ): Promise<DiyanetApiVakitRaw[]> => {
@@ -251,58 +369,85 @@ export const fetchDiyanetCalendarRaw = async (
   }
 
   try {
-    const cachedStr = localStorage.getItem(key);
-    if (cachedStr) {
-      const parsed = JSON.parse(cachedStr);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        memoryCalendarCache.set(key, parsed);
-        return parsed;
-      }
+    const cachedEntry = await getPrayerCache<any[]>(key);
+    if (cachedEntry && isValidAladhanCalendarArray(cachedEntry.data)) {
+      memoryCalendarCache.set(key, cachedEntry.data);
+      return cachedEntry.data;
     }
   } catch {
-    // Storage unavailable
+    // IndexedDB unavailable
   }
 
   const url = `https://api.aladhan.com/v1/calendar/${year}/${month}?latitude=${coords.latitude}&longitude=${coords.longitude}&method=${ALADHAN_METHOD}`;
   const response = await fetchWithTimeout(url, 8000);
   if (!response.ok) {
-    throw new Error('Diyanet vakit verileri sunucudan alınamadı.');
+    throw new Error('Vakit verileri sunucudan alınamadı.');
   }
 
-  const json = await response.json();
-  if (json.code !== 200 || !Array.isArray(json.data) || json.data.length === 0) {
+  const json: unknown = await response.json();
+  const payload = json as { code?: unknown; data?: unknown };
+  if (payload?.code !== 200 || !isValidAladhanCalendarArray(payload?.data)) {
     throw new Error('Vakit verileri işlenemedi.');
   }
 
-  memoryCalendarCache.set(key, json.data);
-  try {
-    localStorage.setItem(key, JSON.stringify(json.data));
-  } catch {
-    // Storage quota full
-  }
+  memoryCalendarCache.set(key, payload.data);
+  await setPrayerCache(key, payload.data, CALENDAR_TTL_MS);
 
-  return json.data;
+  return payload.data;
 };
 
-export const mapRawDayToPrayerTimes = (rawTimings: any): PrayerTimeData => {
-  const imsakTime = cleanTimeString(rawTimings.Fajr);
+export const mapRawDayToPrayerTimes = (
+  rawTimings: any,
+  conversionMeta?: { year: number; month: number; day: number; timezone?: string }
+): PrayerTimeData => {
+  const formatField = (value?: string) => {
+    if (!conversionMeta?.timezone) return cleanTimeString(value);
+    return convertTimeFromTimezoneToDevice(
+      value,
+      conversionMeta.year,
+      conversionMeta.month,
+      conversionMeta.day,
+      conversionMeta.timezone
+    );
+  };
+
+  const imsakTime = formatField(rawTimings.Fajr);
   return {
     Fajr: imsakTime,
     Imsak: imsakTime,
-    Sunrise: cleanTimeString(rawTimings.Sunrise),
-    Dhuhr: cleanTimeString(rawTimings.Dhuhr),
-    Asr: cleanTimeString(rawTimings.Asr),
-    Sunset: cleanTimeString(rawTimings.Sunset),
-    Maghrib: cleanTimeString(rawTimings.Maghrib),
-    Isha: cleanTimeString(rawTimings.Isha),
-    Midnight: cleanTimeString(rawTimings.Midnight),
+    Sunrise: formatField(rawTimings.Sunrise),
+    Dhuhr: formatField(rawTimings.Dhuhr),
+    Asr: formatField(rawTimings.Asr),
+    Sunset: formatField(rawTimings.Sunset),
+    Maghrib: formatField(rawTimings.Maghrib),
+    Isha: formatField(rawTimings.Isha),
+    Midnight: formatField(rawTimings.Midnight),
+  };
+};
+
+const resolveAladhanConversionMeta = (
+  dayEntry: any,
+  date: Date,
+  coords: Coordinates,
+  diyanetDistrictId?: string
+) => {
+  const isOutsideTurkey = !diyanetDistrictId && !isWithinTurkeyBounds(coords.latitude, coords.longitude);
+  if (!isOutsideTurkey) return undefined;
+  const tz = typeof dayEntry?.meta?.timezone === 'string' ? dayEntry.meta.timezone.trim() : '';
+  if (!tz) return undefined;
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    timezone: tz,
   };
 };
 
 const resolveNextDayImsakFallback = async (
   tomorrow: Date,
   fallbackTime: string,
-  coords?: Coordinates
+  coords?: Coordinates,
+  diyanetDistrictId?: string
 ): Promise<string> => {
   if (!coords) return fallbackTime;
   try {
@@ -313,7 +458,16 @@ const resolveNextDayImsakFallback = async (
     );
     const tomorrowEntry = monthData[tomorrow.getDate() - 1];
     if (tomorrowEntry?.timings?.Fajr) {
-      return cleanTimeString(tomorrowEntry.timings.Fajr);
+      const convMeta = resolveAladhanConversionMeta(tomorrowEntry, tomorrow, coords, diyanetDistrictId);
+      return convMeta?.timezone
+        ? convertTimeFromTimezoneToDevice(
+            tomorrowEntry.timings.Fajr,
+            convMeta.year,
+            convMeta.month,
+            convMeta.day,
+            convMeta.timezone
+          )
+        : cleanTimeString(tomorrowEntry.timings.Fajr);
     }
   } catch {
     // Fall back to today's Imsak when offline
@@ -326,7 +480,7 @@ export const fetchDailyDiyanetTimes = async (
   targetDate: Date = new Date(),
   diyanetDistrictId?: string
 ): Promise<DailyPrayerFetchResult> => {
-  // 1. Öncelik: Resmi Diyanet İlçe ID (ezanvakti.emushaf.net/vakitler/{IlceID})
+  // 1. Öncelik: Diyanet verilerine dayalı ilçe kodu (ezanvakti.emushaf.net/vakitler/{IlceID})
   if (diyanetDistrictId) {
     try {
       const { rows, fromCache } = await fetchDiyanetVakitlerWithSource(diyanetDistrictId);
@@ -341,7 +495,7 @@ export const fetchDailyDiyanetTimes = async (
         const times = mapDiyanetRowToPrayerTimes(todayRow);
         const nextDayImsak = tomorrowRow
           ? cleanTimeString(tomorrowRow.Imsak)
-          : await resolveNextDayImsakFallback(tomorrow, times.Imsak, coords);
+          : await resolveNextDayImsakFallback(tomorrow, times.Imsak, coords, diyanetDistrictId);
 
         return {
           times,
@@ -355,7 +509,7 @@ export const fetchDailyDiyanetTimes = async (
     }
   }
 
-  // 2. Yedek: Koordinat tabanlı Metot 13
+  // 2. Yedek: Koordinat tabanlı Metot 13 (Aladhan)
   const year = targetDate.getFullYear();
   const month = targetDate.getMonth() + 1;
   const dayIndex = targetDate.getDate() - 1;
@@ -367,11 +521,25 @@ export const fetchDailyDiyanetTimes = async (
     throw new Error('Günün vakit verisi bulunamadı.');
   }
 
-  const times = mapRawDayToPrayerTimes(todayEntry.timings);
+  const todayConvMeta = resolveAladhanConversionMeta(todayEntry, targetDate, coords, diyanetDistrictId);
+  const times = mapRawDayToPrayerTimes(todayEntry.timings, todayConvMeta);
+
+  const tomorrow = new Date(targetDate);
+  tomorrow.setDate(tomorrow.getDate() + 1);
 
   let nextDayImsak: string | null = null;
   if (monthData[dayIndex + 1]?.timings?.Fajr) {
-    nextDayImsak = cleanTimeString(monthData[dayIndex + 1].timings.Fajr);
+    const nextEntry = monthData[dayIndex + 1];
+    const nextConvMeta = resolveAladhanConversionMeta(nextEntry, tomorrow, coords, diyanetDistrictId);
+    nextDayImsak = nextConvMeta?.timezone
+      ? convertTimeFromTimezoneToDevice(
+          nextEntry.timings.Fajr,
+          nextConvMeta.year,
+          nextConvMeta.month,
+          nextConvMeta.day,
+          nextConvMeta.timezone
+        )
+      : cleanTimeString(nextEntry.timings.Fajr);
   } else {
     const nextMonthDate = new Date(year, month, 1);
     try {
@@ -381,7 +549,17 @@ export const fetchDailyDiyanetTimes = async (
         coords
       );
       if (nextMonthData[0]?.timings?.Fajr) {
-        nextDayImsak = cleanTimeString(nextMonthData[0].timings.Fajr);
+        const nextEntry = nextMonthData[0];
+        const nextConvMeta = resolveAladhanConversionMeta(nextEntry, nextMonthDate, coords, diyanetDistrictId);
+        nextDayImsak = nextConvMeta?.timezone
+          ? convertTimeFromTimezoneToDevice(
+              nextEntry.timings.Fajr,
+              nextConvMeta.year,
+              nextConvMeta.month,
+              nextConvMeta.day,
+              nextConvMeta.timezone
+            )
+          : cleanTimeString(nextEntry.timings.Fajr);
       } else {
         nextDayImsak = times.Imsak;
       }
@@ -403,7 +581,81 @@ export const fetchDailyDiyanetTimes = async (
   return { times, nextDayImsak, hijriDate, source: 'aladhan' };
 };
 
-// Önbelleği atlayarak doğrudan Diyanet canlı endpoint'i üzerinden vakit doğrulaması yapar
+// Önümüzdeki N günün gerçek vakitlerini (Diyanet önbelleği veya Aladhan aylık takvim) döndürür
+export const fetchMultiDayPrayerTimes = async (
+  coords: Coordinates | null,
+  daysCount = 7,
+  diyanetDistrictId?: string
+): Promise<MultiDayPrayerEntry[]> => {
+  const results: MultiDayPrayerEntry[] = [];
+  const baseDate = new Date();
+  baseDate.setHours(0, 0, 0, 0);
+
+  let diyanetRows: DiyanetApiVakitRaw[] = [];
+  if (diyanetDistrictId) {
+    try {
+      diyanetRows = await fetchDiyanetVakitlerRaw(diyanetDistrictId);
+    } catch {
+      diyanetRows = [];
+    }
+  }
+
+  const diyanetByDate = new Map<string, DiyanetApiVakitRaw>();
+  for (const row of diyanetRows) {
+    if (row.MiladiTarihKisa) {
+      diyanetByDate.set(row.MiladiTarihKisa, row);
+    }
+  }
+
+  const aladhanMonthCache = new Map<string, any[]>();
+
+  for (let offset = 0; offset < daysCount; offset++) {
+    const targetDate = new Date(baseDate);
+    targetDate.setDate(baseDate.getDate() + offset);
+    const dotKey = formatDateDot(targetDate);
+
+    const officialRow = diyanetByDate.get(dotKey);
+    if (officialRow) {
+      results.push({
+        date: targetDate,
+        times: mapDiyanetRowToPrayerTimes(officialRow),
+        source: 'diyanet',
+      });
+      continue;
+    }
+
+    if (!coords) continue;
+
+    const year = targetDate.getFullYear();
+    const month = targetDate.getMonth() + 1;
+    const ymKey = `${year}-${month}`;
+
+    let monthData = aladhanMonthCache.get(ymKey);
+    if (!monthData) {
+      try {
+        monthData = await fetchDiyanetCalendarRaw(year, month, coords);
+        aladhanMonthCache.set(ymKey, monthData);
+      } catch {
+        monthData = [];
+        aladhanMonthCache.set(ymKey, monthData);
+      }
+    }
+
+    const dayEntry = monthData[targetDate.getDate() - 1];
+    if (dayEntry?.timings) {
+      const convMeta = resolveAladhanConversionMeta(dayEntry, targetDate, coords, diyanetDistrictId);
+      results.push({
+        date: targetDate,
+        times: mapRawDayToPrayerTimes(dayEntry.timings, convMeta),
+        source: 'aladhan',
+      });
+    }
+  }
+
+  return results;
+};
+
+// Önbelleği atlayarak doğrudan Diyanet endpoint'i üzerinden vakit doğrulaması yapar
 export const verifyAndSyncDiyanetTimes = async (
   diyanetDistrictId: string,
   currentTimes: PrayerTimeData,
@@ -426,15 +678,11 @@ export const verifyAndSyncDiyanetTimes = async (
     );
     if (!response.ok) return null;
 
-    const rows: DiyanetApiVakitRaw[] = await response.json();
-    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const rows: unknown = await response.json();
+    if (!isValidDiyanetVakitArray(rows)) return null;
 
     memoryVakitlerCache.set(diyanetDistrictId, rows);
-    try {
-      localStorage.setItem(`diyanet_vakitler_v1_${diyanetDistrictId}`, JSON.stringify(rows));
-    } catch {
-      // Storage quota full
-    }
+    await setPrayerCache(`diyanet_vakitler_v1_${diyanetDistrictId}`, rows, CALENDAR_TTL_MS);
 
     const targetDot = formatDateDot(targetDate);
     const tomorrow = new Date(targetDate);
@@ -448,7 +696,7 @@ export const verifyAndSyncDiyanetTimes = async (
     const liveTimes = mapDiyanetRowToPrayerTimes(todayRow);
     const liveNextDayImsak = tomorrowRow
       ? cleanTimeString(tomorrowRow.Imsak)
-      : await resolveNextDayImsakFallback(tomorrow, liveTimes.Imsak, coords);
+      : await resolveNextDayImsakFallback(tomorrow, liveTimes.Imsak, coords, diyanetDistrictId);
     const liveHijriDate = todayRow.HicriTarihUzun?.trim() || null;
 
     const changed =
@@ -493,6 +741,8 @@ export const fetchMonthlyDiyanetCalendar = async (
   });
 
   if (aladhanResult.status === 'fulfilled' && Array.isArray(aladhanResult.value) && aladhanResult.value.length > 0) {
+    const isOutsideTurkey = !diyanetDistrictId && !isWithinTurkeyBounds(coords.latitude, coords.longitude);
+
     return aladhanResult.value.map((day: any) => {
       const dayNum = parseInt(day.date.gregorian.day, 10);
       const keyDot = `${String(dayNum).padStart(2, '0')}.${String(month).padStart(2, '0')}.${year}`;
@@ -503,6 +753,11 @@ export const fetchMonthlyDiyanetCalendar = async (
         ? officialRow.HicriTarihUzun
         : `${day.date.hijri.day} ${hijriMonthTr}`;
 
+      const tz = typeof day?.meta?.timezone === 'string' ? day.meta.timezone.trim() : '';
+      const convMeta = isOutsideTurkey && tz
+        ? { year, month, day: dayNum, timezone: tz }
+        : undefined;
+
       return {
         dayNum,
         monthShort: new Date(year, month - 1, dayNum)
@@ -510,12 +765,13 @@ export const fetchMonthlyDiyanetCalendar = async (
           .replace('.', ''),
         hijri: hijriStr,
         hijriMonthTr,
-        timings: officialRow ? mapDiyanetRowToPrayerTimes(officialRow) : mapRawDayToPrayerTimes(day.timings),
+        timings: officialRow ? mapDiyanetRowToPrayerTimes(officialRow) : mapRawDayToPrayerTimes(day.timings, convMeta),
+        source: officialRow ? 'diyanet' : 'aladhan',
       };
     });
   }
 
-  // Aladhan ulaşılamazsa ve seçili ay için resmi Diyanet satırları mevcutsa doğrudan onları kullan
+  // Aladhan ulaşılamazsa ve seçili ay için Diyanet verilerine dayalı satırlar mevcutsa doğrudan onları kullan
   const targetSuffix = `.${String(month).padStart(2, '0')}.${year}`;
   const matchingOfficial = officialRows
     .filter((row) => row.MiladiTarihKisa?.endsWith(targetSuffix))
@@ -531,6 +787,7 @@ export const fetchMonthlyDiyanetCalendar = async (
         hijri: row.HicriTarihUzun?.trim() || '',
         hijriMonthTr,
         timings: mapDiyanetRowToPrayerTimes(row),
+        source: 'diyanet' as const,
       };
     })
     .filter((item) => Number.isFinite(item.dayNum))

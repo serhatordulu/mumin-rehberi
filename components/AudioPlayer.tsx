@@ -18,6 +18,7 @@ import { SURAH_META } from '../data/quran_data';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import { useAudio } from '../contexts/AudioContext';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet } from './PortalOverlay';
 
 interface AudioPlayerProps {
     onBack: () => void;
@@ -50,7 +51,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ onBack }) => {
         selectSurah
     } = useAudio();
 
-    const { registerBackHandler, isKeyboardOpen } = useApp();
+    const { registerBackHandler } = useApp();
     const [showPlaylist, setShowPlaylist] = useState(false);
     const [searchTerm, setSearchTerm] = useState("");
 
@@ -256,21 +257,17 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ onBack }) => {
             </div>
 
             {/* Playlist Sheet */}
-            {showPlaylist && (
-                <div
-                    className="fixed inset-x-0 z-50 bg-warm-200 dark:bg-slate-950 flex flex-col animate-slide-up max-w-[430px] mx-auto"
-                    style={{
-                        top: 'var(--vv-offset-top, 0px)',
-                        height: 'var(--vvh, 100dvh)',
-                        paddingBottom: isKeyboardOpen
-                            ? '0px'
-                            : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-                    }}
-                >
-                    <div
-                        className="flex items-center gap-2 px-3 bg-warm-200/95 dark:bg-slate-950/95 border-b border-slate-200/80 dark:border-slate-800 shrink-0"
-                        style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
-                    >
+            <PortalSheet
+                isOpen={showPlaylist}
+                onClose={() => setShowPlaylist(false)}
+                maxWidthClass="max-w-[480px] sm:max-w-[640px] md:max-w-[760px]"
+                heightClass="h-[min(90dvh,calc(var(--vvh,100dvh)-16px))]"
+                sheetClassName="bg-warm-200/98 dark:bg-slate-950/98 border-t sm:border border-slate-200/80 dark:border-slate-800 arch-soft-shadow"
+                ariaLabel="Sure Listesi"
+            >
+                <div className="px-4 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+                    <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+                    <div className="flex items-center gap-2">
                         <div className="flex-1 relative">
                             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
                             <input
@@ -300,73 +297,75 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ onBack }) => {
                             )}
                         </div>
                         <button
+                            type="button"
                             onClick={() => setShowPlaylist(false)}
                             aria-label="Listeyi kapat"
-                            className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-50/95 dark:bg-slate-900/95 limestone-surface border border-limestone-200/10 dark:border-slate-800/80 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition-all"
+                            className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-50/95 dark:bg-slate-900/95 limestone-surface border border-limestone-200/10 dark:border-slate-800/80 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition-all shrink-0"
                         >
                             <X size={20} />
                         </button>
                     </div>
+                </div>
 
-                    <div className="flex-1 overflow-y-auto no-scrollbar p-4 pb-10">
-                        <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow divide-y divide-slate-200/60 dark:divide-slate-800 overflow-hidden">
-                            {filteredSurahs.map((surah) => {
-                                const globalIndex = surah.id - 1;
-                                const isActive = globalIndex === currentSurahIndex;
+                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 pb-8">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {filteredSurahs.map((surah) => {
+                            const globalIndex = surah.id - 1;
+                            const isActive = globalIndex === currentSurahIndex;
 
-                                return (
-                                    <button
-                                        key={surah.id}
-                                        onClick={() => {
-                                            selectSurah(globalIndex);
-                                            setShowPlaylist(false);
-                                        }}
-                                        className={`w-full min-h-[56px] flex items-center px-4 py-3 text-left transition-colors ${
+                            return (
+                                <button
+                                    key={surah.id}
+                                    type="button"
+                                    onClick={() => {
+                                        selectSurah(globalIndex);
+                                        setShowPlaylist(false);
+                                    }}
+                                    className={`w-full min-h-[56px] flex items-center px-3.5 py-2.5 rounded-[10px] border text-left transition-colors ${
+                                        isActive
+                                            ? 'bg-emerald-50/90 dark:bg-emerald-900/25 border-emerald-600/40'
+                                            : 'bg-warm-50/95 dark:bg-slate-900/95 limestone-surface border-limestone-200/10 dark:border-slate-800/80 hover:bg-warm-100/60 dark:hover:bg-slate-800/40'
+                                    }`}
+                                >
+                                    <div
+                                        className={`w-9 h-9 rounded-[7px] flex items-center justify-center font-mono font-semibold text-xs mr-3 tabular-nums shrink-0 ${
                                             isActive
-                                                ? 'bg-emerald-50/70 dark:bg-emerald-900/20'
-                                                : 'hover:bg-warm-100/60 dark:hover:bg-slate-800/40'
+                                                ? 'bg-emerald-600 text-white'
+                                                : 'bg-warm-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                                         }`}
                                     >
-                                        <div
-                                            className={`w-9 h-9 rounded-[7px] flex items-center justify-center font-mono font-semibold text-xs mr-3.5 tabular-nums shrink-0 ${
+                                        {isActive && isPlaying ? <Volume2 size={16} /> : surah.id}
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                        <h4
+                                            className={`font-semibold text-sm truncate ${
                                                 isActive
-                                                    ? 'bg-emerald-600 text-white'
-                                                    : 'bg-warm-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                                    : 'text-slate-900 dark:text-slate-100'
                                             }`}
                                         >
-                                            {isActive && isPlaying ? <Volume2 size={16} /> : surah.id}
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <h4
-                                                className={`font-semibold text-sm truncate ${
-                                                    isActive
-                                                        ? 'text-emerald-700 dark:text-emerald-400'
-                                                        : 'text-slate-900 dark:text-slate-100'
-                                                }`}
-                                            >
-                                                {surah.name}
-                                            </h4>
-                                            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                                {surah.verse_count} Ayet
-                                            </p>
-                                        </div>
-                                        {isActive && (
-                                            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
-                                                Çalıyor
-                                            </span>
-                                        )}
-                                    </button>
-                                );
-                            })}
-                            {filteredSurahs.length === 0 && (
-                                <div className="text-center py-10 text-sm text-slate-500 dark:text-slate-400">
-                                    Aramanızla eşleşen sure bulunamadı.
-                                </div>
-                            )}
-                        </div>
+                                            {surah.name}
+                                        </h4>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                            {surah.verse_count} Ayet
+                                        </p>
+                                    </div>
+                                    {isActive && (
+                                        <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
+                                            Çalıyor
+                                        </span>
+                                    )}
+                                </button>
+                            );
+                        })}
+                        {filteredSurahs.length === 0 && (
+                            <div className="md:col-span-2 text-center py-10 text-sm text-slate-500 dark:text-slate-400">
+                                Aramanızla eşleşen sure bulunamadı.
+                            </div>
+                        )}
                     </div>
                 </div>
-            )}
+            </PortalSheet>
         </div>
     );
 };

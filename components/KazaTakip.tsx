@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from "motion/react";
 import { Plus, Minus, AlertTriangle, RotateCcw, PenLine, ChevronLeft } from './Icons';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog } from './PortalOverlay';
 import { recordKazaPaid } from '../services/statsService';
 
 interface KazaCounts {
@@ -187,56 +187,41 @@ export const KazaTakip: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </div>
 
             {/* Reset Modal */}
-            <AnimatePresence>
-                {showReset && (
-                    <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm"
-                        style={{
-                            touchAction: 'none',
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                        }}
+            <PortalDialog
+                isOpen={showReset}
+                onClose={() => setShowReset(false)}
+                maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10"
+                ariaLabel="Sayaçlar Sıfırlansın mı?"
+            >
+                <div className="flex flex-col items-center text-center mb-5">
+                    <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-[10px] flex items-center justify-center mb-4">
+                        <AlertTriangle size={26} />
+                    </div>
+                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+                        Sayaçlar Sıfırlansın mı?
+                    </h3>
+                    <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed">
+                        Tüm kaza kayıtlarınız silinecek ve sayaçlar sıfırlanacaktır.
+                    </p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                    <button
+                        type="button"
                         onClick={() => setShowReset(false)}
+                        className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
                     >
-                        <motion.div
-                            initial={{ scale: 0.94, opacity: 0, y: 12 }}
-                            animate={{ scale: 1, opacity: 1, y: 0 }}
-                            exit={{ scale: 0.94, opacity: 0, y: 12 }}
-                            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10"
-                            onClick={(e) => e.stopPropagation()}
-                        >
-                            <div className="flex flex-col items-center text-center mb-5">
-                                <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-[10px] flex items-center justify-center mb-4">
-                                    <AlertTriangle size={26} />
-                                </div>
-                                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
-                                    Sayaçlar Sıfırlansın mı?
-                                </h3>
-                                <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed">
-                                    Tüm kaza kayıtlarınız silinecek ve sayaçlar sıfırlanacaktır.
-                                </p>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                                <button
-                                    onClick={() => setShowReset(false)}
-                                    className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
-                                >
-                                    Vazgeç
-                                </button>
-                                <button
-                                    onClick={handleReset}
-                                    className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
-                                >
-                                    Evet, Sıfırla
-                                </button>
-                            </div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+                        Vazgeç
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleReset}
+                        className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
+                    >
+                        Evet, Sıfırla
+                    </button>
+                </div>
+            </PortalDialog>
         </div>
     );
 };

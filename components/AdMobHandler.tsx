@@ -9,16 +9,27 @@ import {
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { useApp } from '../contexts/AppContext';
+import { AppTab } from '../types';
 
 const BANNER_ID = 'ca-app-pub-1771718011335866/5207213038';
 const INTERSTITIAL_ID = 'ca-app-pub-1771718011335866/2280232602';
-const IS_TESTING = false;
+const IS_TESTING = !import.meta.env.PROD;
 
-// Standart AdMob sıklık ve bekleme süreleri:
-// İlk açılışta 3 dakika bekleme, tam ekran reklamlar arasında en az 5 dakika aralık
-const INITIAL_INTERSTITIAL_DELAY_MS = 3 * 60 * 1000;
-const INTERSTITIAL_COOLDOWN_MS = 5 * 60 * 1000;
-const FAILED_LOAD_RETRY_MS = 60 * 1000;
+// Dini uygulama hassasiyeti + kısa kullanım oturumu dengesi:
+// İlk açılışta 25 sn bekleme (splash/açılışta reklam yok), geçişler arası en az 60 sn ve en az 2 sekme adımı
+const INITIAL_INTERSTITIAL_DELAY_MS = 25 * 1000;
+const INTERSTITIAL_COOLDOWN_MS = 60 * 1000;
+const FAILED_LOAD_RETRY_MS = 30 * 1000;
+const MIN_NAV_STEPS_BETWEEN_INTERSTITIALS = 2;
+
+// İbadet/okuma ekranlarına girerken kullanıcıyı bölmemek için bu sekmelere geçişte tam ekran reklam gösterilmez
+const QUIET_WORSHIP_ENTRY_TABS = new Set<AppTab>([
+  AppTab.QURAN,
+  AppTab.ZIKIR,
+  AppTab.QIBLA,
+  AppTab.DUA,
+  AppTab.CUZ,
+]);
 
 export const AdMobHandler: React.FC = () => {
   const { isKeyboardOpen, activeTab, showMenu, locationPickerOpen } = useApp();
@@ -36,6 +47,7 @@ export const AdMobHandler: React.FC = () => {
   const isShowingInterstitialRef = useRef(false);
   const lastInterstitialShownAtRef = useRef<number>(0);
   const prevTabRef = useRef(activeTab);
+  const navStepCountRef = useRef(0);
 
   const cooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryPrepareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -206,6 +218,7 @@ export const AdMobHandler: React.FC = () => {
           AdMob.addListener(InterstitialAdPluginEvents.Dismissed, () => {
             isShowingInterstitialRef.current = false;
             isInterstitialReadyRef.current = false;
+            navStepCountRef.current = 0;
             lastInterstitialShownAtRef.current = Date.now();
             armCooldownTimer(INTERSTITIAL_COOLDOWN_MS);
             prepareInterstitialSafe();
@@ -264,13 +277,16 @@ export const AdMobHandler: React.FC = () => {
     };
   }, []);
 
-  // Show interstitial only at natural tab transitions once standard cooldown has elapsed
+  // Show interstitial at natural transitions once cooldown and step threshold elapse, without interrupting worship entry
   useEffect(() => {
     if (prevTabRef.current === activeTab) return;
     prevTabRef.current = activeTab;
+    navStepCountRef.current += 1;
 
     if (!Capacitor.isNativePlatform()) return;
     if (
+      QUIET_WORSHIP_ENTRY_TABS.has(activeTab) ||
+      navStepCountRef.current < MIN_NAV_STEPS_BETWEEN_INTERSTITIALS ||
       !isAppActiveRef.current ||
       isKeyboardOpenRef.current ||
       showMenuRef.current ||
@@ -293,6 +309,7 @@ export const AdMobHandler: React.FC = () => {
     AdMob.showInterstitial()
       .then(() => {
         isInterstitialReadyRef.current = false;
+        navStepCountRef.current = 0;
         lastInterstitialShownAtRef.current = Date.now();
       })
       .catch(() => {

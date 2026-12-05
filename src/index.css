@@ -43,6 +43,22 @@ html.dark {
   --color-anthracite: #171916;
 }
 
+html {
+  font-size: clamp(14.5px, 3.85vw, 16px);
+}
+
+@media (min-width: 640px) {
+  html {
+    font-size: clamp(16px, 1.5vw + 6px, 17.5px);
+  }
+}
+
+@media (min-width: 1024px) {
+  html {
+    font-size: 18px;
+  }
+}
+
 html, body {
   height: 100%;
   width: 100%;
@@ -66,7 +82,7 @@ body {
   right: 0;
   height: var(--vvh, 100dvh);
   padding-top: 0;
-  padding-bottom: var(--sab);
+  padding-bottom: 0;
   padding-left: var(--sal);
   padding-right: var(--sar);
   box-sizing: border-box;
@@ -166,11 +182,10 @@ html.dark .arch-soft-shadow {
 
 @keyframes pageEnter {
   from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 .animate-page-enter {
   animation: pageEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
 }
 
 @keyframes fadeIn {

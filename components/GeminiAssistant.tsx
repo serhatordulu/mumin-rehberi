@@ -3,9 +3,11 @@ import { Share } from '@capacitor/share';
 import { askIslamicQuestionStream, AssistantChatMessage } from '../services/geminiService';
 import {
   Send, Loader2, MessageCircle, Trash2, ChevronLeft, User, Bot,
-  RefreshCcw, Copy, Check, Share2, BookOpen, Clock, Coins, Hand, X, ChevronRight, AppIcon
+  RefreshCcw, Copy, Check, Share2, BookOpen, Clock, Coins, Hand, X, ChevronRight, AppIcon,
+  Flag, AlertTriangle
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog } from './PortalOverlay';
 
 interface GeminiAssistantProps {
   onBack: () => void;
@@ -316,6 +318,31 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
     }
   };
 
+  const handleReportMessage = (answerText: string, idx: number) => {
+    let questionText = '';
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user') {
+        questionText = messages[i].text;
+        break;
+      }
+    }
+    const subject = 'Dini Asistan - yanıt bildirimi';
+    const cleanAnswer = answerText.replace(/\*\*/g, '').slice(0, 1200);
+    const cleanQuestion = questionText.slice(0, 400);
+    const body = [
+      'Merhaba,',
+      '',
+      'Dini Asistan yanıtı ile ilgili geri bildirimim:',
+      '',
+      `Soru: ${cleanQuestion || '(Belirtilmedi)'}`,
+      '',
+      `Yanıt: ${cleanAnswer}`,
+    ].join('\n');
+
+    const mailtoUrl = `mailto:serhatordulu83@gmail.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    window.location.href = mailtoUrl;
+  };
+
   const confirmClearChat = () => {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
@@ -365,6 +392,14 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
           <div className="w-11 shrink-0" />
         )}
       </header>
+
+      {/* Visible AI Accuracy Disclaimer */}
+      <div className="px-4 py-2 bg-amber-50/95 dark:bg-amber-950/35 border-b border-amber-200/80 dark:border-amber-800/50 flex items-start gap-2 shrink-0">
+        <AppIcon icon={AlertTriangle} size={14} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+        <p className="text-[11px] text-amber-950 dark:text-amber-100 leading-snug">
+          Yapay zeka hata yapabilir; ayet/hadis kaynaklarını ve önemli dini hükümleri bir âlime danışarak doğrulayın.
+        </p>
+      </div>
 
       {/* Main Chat Container */}
       <div className="flex-1 flex flex-col min-h-0 relative overflow-hidden">
@@ -583,6 +618,16 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                                     <AppIcon icon={sharedIdx === idx ? Check : Share2} size={13} />
                                     <span>{sharedIdx === idx ? 'Hazır' : 'Paylaş'}</span>
                                   </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReportMessage(msg.text, idx)}
+                                    aria-label="Yanıtı bildir"
+                                    className="min-h-[36px] px-2.5 py-1 rounded-[8px] flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
+                                  >
+                                    <AppIcon icon={Flag} size={13} />
+                                    <span>Bildir</span>
+                                  </button>
                                 </div>
                               )}
                             </div>
@@ -625,7 +670,6 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
         {/* Input Composer */}
         <div
           className="px-4 py-3 keyboard-pb-flush bg-warm-50/95 dark:bg-slate-900/95 limestone-surface border-t border-slate-200/80 dark:border-slate-800 shrink-0"
-          style={{ paddingBottom: 'calc(max(var(--sab, 0px), 12px))' }}
         >
           <form onSubmit={handleChat} className="flex items-end gap-2">
             <div className="relative flex-1">
@@ -664,44 +708,36 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
       </div>
 
       {/* Clear Confirmation Modal */}
-      {showClearModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm animate-fade-in px-4"
-          style={{
-            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-          }}
-          onClick={() => setShowClearModal(false)}
-        >
-          <div
-            className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 dark:border-slate-800 animate-scale-up"
-            onClick={(e) => e.stopPropagation()}
+      <PortalDialog
+        isOpen={showClearModal}
+        onClose={() => setShowClearModal(false)}
+        maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+        panelClassName="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 dark:border-slate-800"
+        ariaLabel="Sohbet Temizlensin mi?"
+      >
+        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 text-center mb-1.5">
+          Sohbet Temizlensin mi?
+        </h3>
+        <p className="text-sm text-slate-600 dark:text-slate-400 text-center mb-5 leading-relaxed">
+          Mevcut sohbet geçmişiniz ekrandan temizlenecektir.
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => setShowClearModal(false)}
+            className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
           >
-            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 text-center mb-1.5">
-              Sohbet Temizlensin mi?
-            </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400 text-center mb-5 leading-relaxed">
-              Mevcut sohbet geçmişiniz ekrandan temizlenecektir.
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setShowClearModal(false)}
-                className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
-              >
-                Vazgeç
-              </button>
-              <button
-                type="button"
-                onClick={confirmClearChat}
-                className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
-              >
-                Temizle
-              </button>
-            </div>
-          </div>
+            Vazgeç
+          </button>
+          <button
+            type="button"
+            onClick={confirmClearChat}
+            className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
+          >
+            Temizle
+          </button>
         </div>
-      )}
+      </PortalDialog>
     </div>
   );
 };

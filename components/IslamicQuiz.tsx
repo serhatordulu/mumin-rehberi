@@ -3,6 +3,7 @@ import { ALL_QUIZ_QUESTIONS, QuizQuestion } from '../data/quiz_data';
 import { Trophy, RefreshCcw, Check, ChevronLeft, AlertTriangle } from './Icons';
 import { recordQuizResult } from '../services/statsService';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog } from './PortalOverlay';
 
 interface IslamicQuizProps {
     onBack: () => void;
@@ -230,7 +231,7 @@ export const IslamicQuiz: React.FC<IslamicQuizProps> = ({ onBack }) => {
 
                         <button
                             onClick={startQuiz}
-                            className="w-full max-w-xs min-h-[48px] py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                            className="w-full max-w-sm min-h-[48px] py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
                         >
                             <RefreshCcw size={17} />
                             <span>Tekrar Oyna</span>
@@ -239,50 +240,44 @@ export const IslamicQuiz: React.FC<IslamicQuizProps> = ({ onBack }) => {
                 )}
             </div>
 
-            {showExitModal && (
-                <div
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm animate-fade-in px-4"
-                    style={{
-                        paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                        paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                    }}
-                    onClick={() => setShowExitModal(false)}
-                >
-                    <div
-                        className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 dark:border-slate-800 animate-scale-up"
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <div className="flex flex-col items-center text-center mb-5">
-                            <div className="w-12 h-12 rounded-[10px] bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-3">
-                                <AlertTriangle size={24} />
-                            </div>
-                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
-                                Yarışmadan Çıkılsın mı?
-                            </h3>
-                            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                                Mevcut yarışma ilerlemeniz kaydedilmeyecektir.
-                            </p>
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <button
-                                onClick={() => setShowExitModal(false)}
-                                className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
-                            >
-                                Devam Et
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setShowExitModal(false);
-                                    setQuizState('intro');
-                                }}
-                                className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
-                            >
-                                Çık
-                            </button>
-                        </div>
+            <PortalDialog
+                isOpen={showExitModal}
+                onClose={() => setShowExitModal(false)}
+                maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                panelClassName="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 dark:border-slate-800"
+                ariaLabel="Yarışmadan Çıkılsın mı?"
+            >
+                <div className="flex flex-col items-center text-center mb-5">
+                    <div className="w-12 h-12 rounded-[10px] bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-3">
+                        <AlertTriangle size={24} />
                     </div>
+                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+                        Yarışmadan Çıkılsın mı?
+                    </h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Mevcut yarışma ilerlemeniz kaydedilmeyecektir.
+                    </p>
                 </div>
-            )}
+                <div className="grid grid-cols-2 gap-3">
+                    <button
+                        type="button"
+                        onClick={() => setShowExitModal(false)}
+                        className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
+                    >
+                        Devam Et
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setShowExitModal(false);
+                            setQuizState('intro');
+                        }}
+                        className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
+                    >
+                        Çık
+                    </button>
+                </div>
+            </PortalDialog>
         </div>
     );
 };

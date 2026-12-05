@@ -21,11 +21,18 @@ import {
     Info,
     X,
     BarChart3,
-    ChevronRight
+    ChevronRight,
+    Bell,
+    Download,
+    Upload
 } from './Icons';
+import { Capacitor } from '@capacitor/core';
 import { IslamicInfographics } from './IslamicInfographics';
 import { DailyWorshipSummary } from './DailyWorshipSummary';
 import { useApp } from '../contexts/AppContext';
+import { PortalDialog, PortalSheet } from './PortalOverlay';
+import { NotificationService } from '../services/notificationService';
+import { exportUserDataBackup, restoreUserDataFromJson } from '../services/backupService';
 
 interface ProfileProps {
     onBack: () => void;
@@ -111,7 +118,8 @@ const ALL_BADGES: Badge[] = [
 ];
 
 export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
-    const { vibrationEnabled, registerBackHandler } = useApp();
+    const { vibrationEnabled, setVibrationEnabled, setThemeMode, registerBackHandler } = useApp();
+    const isNativePlatform = Capacitor.isNativePlatform();
     const [stats, setStats] = useState<UserStats>({
         totalZikir: 0,
         totalPrayers: 0,
@@ -129,6 +137,12 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
     const [showRankModal, setShowRankModal] = useState(false);
     const [showStatsView, setShowStatsView] = useState(false);
     const [selectedBadge, setSelectedBadge] = useState<Badge | null>(null);
+    const [dailyEngagementEnabled, setDailyEngagementEnabled] = useState<boolean>(() =>
+        NotificationService.isDailyEngagementEnabled()
+    );
+    const [isTogglingEngagement, setIsTogglingEngagement] = useState(false);
+    const [feedbackDialog, setFeedbackDialog] = useState<{ title: string; message: string; isError?: boolean } | null>(null);
+    const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         loadData();
@@ -136,6 +150,10 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
 
     useEffect(() => {
         return registerBackHandler('profile-navigation', () => {
+            if (feedbackDialog) {
+                setFeedbackDialog(null);
+                return true;
+            }
             if (selectedBadge) {
                 setSelectedBadge(null);
                 return true;
@@ -154,7 +172,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
             }
             return false;
         });
-    }, [registerBackHandler, selectedBadge, showRankModal, showResetModal, showStatsView]);
+    }, [registerBackHandler, feedbackDialog, selectedBadge, showRankModal, showResetModal, showStatsView]);
 
     const loadData = () => {
         if (typeof window === 'undefined') return;
@@ -286,6 +304,101 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
         const newStats = { ...stats, pagesRead: (stats.pagesRead || 0) + 1 };
         setStats(newStats);
         localStorage.setItem('user_stats', JSON.stringify(newStats));
+    };
+
+    const handleToggleDailyEngagement = async () => {
+        if (!isNativePlatform || isTogglingEngagement) return;
+        setIsTogglingEngagement(true);
+        try {
+            const nextState = !dailyEngagementEnabled;
+            if (nextState) {
+                NotificationService.setDailyEngagementPreference(true);
+                const scheduled = await NotificationService.scheduleDailyEngagementNotifications(true);
+                if (!scheduled) {
+                    NotificationService.setDailyEngagementPreference(false);
+                    setDailyEngagementEnabled(false);
+                    setFeedbackDialog({
+                        title: 'Bildirim İzni Gerekli',
+                        message: 'Günlük hatırlatıcıları açmak için cihaz ayarlarından bildirim izni vermeniz gerekmektedir.',
+                        isError: true,
+                    });
+                    return;
+                }
+                setDailyEngagementEnabled(true);
+            } else {
+                NotificationService.setDailyEngagementPreference(false);
+                await NotificationService.cancelEngagementNotifications();
+                setDailyEngagementEnabled(false);
+            }
+            if (vibrationEnabled && navigator.vibrate) navigator.vibrate(20);
+        } finally {
+            setIsTogglingEngagement(false);
+        }
+    };
+
+    const handleBackupExport = async () => {
+        try {
+            const res = await exportUserDataBackup();
+            if (vibrationEnabled && navigator.vibrate) navigator.vibrate(25);
+            setFeedbackDialog({
+                title: 'Yedek Hazır',
+                message:
+                    res.method === 'share'
+                        ? `${res.count} veri kaydı paylaşım menüsü üzerinden yedeklenmeye hazırlandı.`
+                        : `${res.count} veri kaydı JSON dosyası olarak indirildi.`,
+            });
+        } catch (err: any) {
+            const msg = String(err?.message || err || '').toLowerCase();
+            if (msg.includes('cancel') || msg.includes('abort')) return;
+            setFeedbackDialog({
+                title: 'Yedekleme Başarısız',
+                message: 'Veriler dışa aktarılırken bir hata oluştu.',
+                isError: true,
+            });
+        }
+    };
+
+    const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+
+        try {
+            const text = await file.text();
+            const result = restoreUserDataFromJson(text);
+            if (!result.ok) {
+                setFeedbackDialog({
+                    title: 'Yedek Geri Yüklenemedi',
+                    message: result.error,
+                    isError: true,
+                });
+                return;
+            }
+
+            if (result.data.theme_mode) {
+                const tm = result.data.theme_mode;
+                if (tm === 'light' || tm === 'dark' || tm === 'system' || tm === 'dynamic') {
+                    setThemeMode(tm);
+                }
+            }
+            if (result.data.vibration_enabled) {
+                setVibrationEnabled(result.data.vibration_enabled !== 'false');
+            }
+            setDailyEngagementEnabled(NotificationService.isDailyEngagementEnabled());
+            loadData();
+
+            if (vibrationEnabled && navigator.vibrate) navigator.vibrate([25, 25]);
+            setFeedbackDialog({
+                title: 'Yedek Geri Yüklendi',
+                message: `${result.restoredCount} veri kaydı doğrulandı ve başarıyla geri yüklendi.`,
+            });
+        } catch {
+            setFeedbackDialog({
+                title: 'Dosya Okunamadı',
+                message: 'Seçilen yedek dosyası okunurken bir hata oluştu.',
+                isError: true,
+            });
+        }
     };
 
     if (showStatsView) {
@@ -569,7 +682,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                         </span>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-3 xs:grid-cols-4 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
                         {ALL_BADGES.map((badge) => {
                             const isEarned = badge.condition(stats);
                             return (
@@ -612,6 +725,88 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                     </div>
                 </div>
 
+                {/* Notification & Data Backup Controls */}
+                <div className="space-y-3">
+                    {/* Günlük Etkileşim Bildirimleri */}
+                    <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[10px] p-4 border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                            <div className="w-10 h-10 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[8px] flex items-center justify-center shrink-0">
+                                <Bell size={18} />
+                            </div>
+                            <div className="min-w-0">
+                                <h3 className="font-display font-medium text-sm text-slate-900 dark:text-slate-100">
+                                    Günlük Etkileşim Bildirimleri
+                                </h3>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                                    {isNativePlatform
+                                        ? 'Günün ayeti, hadis ve zikir hatırlatmaları (varsayılan kapalı)'
+                                        : 'Bildirimler yalnızca mobil uygulamada çalışır'}
+                                </p>
+                            </div>
+                        </div>
+
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isNativePlatform ? dailyEngagementEnabled : false}
+                            aria-label="Günlük etkileşim bildirimlerini aç veya kapat"
+                            disabled={!isNativePlatform || isTogglingEngagement}
+                            onClick={handleToggleDailyEngagement}
+                            className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 disabled:opacity-45 ${
+                                isNativePlatform && dailyEngagementEnabled
+                                    ? 'bg-emerald-600'
+                                    : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                        >
+                            <span
+                                className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                                    isNativePlatform && dailyEngagementEnabled ? 'translate-x-5' : 'translate-x-0'
+                                }`}
+                            />
+                        </button>
+                    </div>
+
+                    {/* Verilerimi Yedekle / Yedekten Geri Yükle */}
+                    <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[10px] p-4 border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow space-y-3">
+                        <div>
+                            <h3 className="font-display font-medium text-sm text-slate-900 dark:text-slate-100">
+                                Veri Yedekleme ve Geri Yükleme
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                Kaza, zikir, ibadet istatistikleri ve ayarlarınızı JSON dosyası olarak saklayın.
+                            </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <button
+                                type="button"
+                                onClick={handleBackupExport}
+                                className="min-h-[44px] px-3.5 py-2.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                            >
+                                <Download size={15} />
+                                <span>Verilerimi yedekle</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => fileInputRef.current?.click()}
+                                className="min-h-[44px] px-3.5 py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-emerald-500/40 text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                            >
+                                <Upload size={15} />
+                                <span>Yedekten geri yükle</span>
+                            </button>
+                        </div>
+
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="application/json,.json"
+                            onChange={handleBackupFileSelected}
+                            className="hidden"
+                        />
+                    </div>
+                </div>
+
                 {/* Reset Button */}
                 <div className="pt-2">
                     <button
@@ -623,65 +818,91 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                     </button>
                 </div>
 
+                {/* Backup / Notification Feedback Dialog */}
+                <PortalDialog
+                    isOpen={Boolean(feedbackDialog)}
+                    onClose={() => setFeedbackDialog(null)}
+                    maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                    panelClassName="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[14px] p-6 text-center arch-soft-shadow border border-limestone-200/10 dark:border-slate-800"
+                    ariaLabel={feedbackDialog?.title || 'Bilgi'}
+                >
+                    {feedbackDialog && (
+                        <>
+                            <div
+                                className={`mx-auto w-12 h-12 rounded-[10px] flex items-center justify-center mb-4 ${
+                                    feedbackDialog.isError
+                                        ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400'
+                                        : 'bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400'
+                                }`}
+                            >
+                                {feedbackDialog.isError ? <AlertTriangle size={22} /> : <Check size={22} />}
+                            </div>
+                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+                                {feedbackDialog.title}
+                            </h3>
+                            <p className="text-slate-600 dark:text-slate-400 text-sm mb-5 leading-relaxed">
+                                {feedbackDialog.message}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => setFeedbackDialog(null)}
+                                className="w-full min-h-[44px] py-2.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm"
+                            >
+                                Tamam
+                            </button>
+                        </>
+                    )}
+                </PortalDialog>
+
                 {/* Reset Modal */}
-                {showResetModal && (
-                    <div
-                        className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm animate-fade-in"
-                        style={{
-                            touchAction: 'none',
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                        }}
-                        onClick={() => setShowResetModal(false)}
-                    >
-                        <div
-                            className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow animate-scale-up border border-limestone-200/10 dark:border-slate-800"
-                            onClick={(e) => e.stopPropagation()}
-                        >
-                            <div className="flex flex-col items-center text-center mb-5">
-                                <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-[10px] flex items-center justify-center mb-4">
-                                    <AlertTriangle size={26} />
-                                </div>
-                                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
-                                    Emin misiniz?
-                                </h3>
-                                <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed">
-                                    Tüm seviye, rozet, günlük görev, zikir, kaza ve bugünkü namaz işaretlemeleriniz kalıcı olarak sıfırlanacaktır.
-                                </p>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                                <button
-                                    onClick={() => setShowResetModal(false)}
-                                    className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
-                                >
-                                    Vazgeç
-                                </button>
-                                <button
-                                    onClick={handleResetConfirm}
-                                    className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
-                                >
-                                    Evet, Sıfırla
-                                </button>
-                            </div>
+                <PortalDialog
+                    isOpen={showResetModal}
+                    onClose={() => setShowResetModal(false)}
+                    maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                    panelClassName="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 dark:border-slate-800"
+                    ariaLabel="İstatistikleri Sıfırla"
+                >
+                    <div className="flex flex-col items-center text-center mb-5">
+                        <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-[10px] flex items-center justify-center mb-4">
+                            <AlertTriangle size={26} />
                         </div>
+                        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+                            Emin misiniz?
+                        </h3>
+                        <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed">
+                            Tüm seviye, rozet, günlük görev, zikir, kaza ve bugünkü namaz işaretlemeleriniz kalıcı olarak sıfırlanacaktır.
+                        </p>
                     </div>
-                )}
+                    <div className="grid grid-cols-2 gap-3">
+                        <button
+                            type="button"
+                            onClick={() => setShowResetModal(false)}
+                            className="min-h-[44px] py-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-sm"
+                        >
+                            Vazgeç
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleResetConfirm}
+                            className="min-h-[44px] py-2.5 rounded-[8px] bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm"
+                        >
+                            Evet, Sıfırla
+                        </button>
+                    </div>
+                </PortalDialog>
 
                 {/* Badge Detail Modal */}
-                {selectedBadge && (
-                    <div
-                        className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm animate-fade-in"
-                        style={{
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                        }}
-                        onClick={() => setSelectedBadge(null)}
-                    >
-                        <div
-                            className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface w-full max-w-sm rounded-[14px] p-6 arch-soft-shadow animate-scale-up border border-limestone-200/10 dark:border-slate-800 relative"
-                            onClick={e => e.stopPropagation()}
-                        >
+                <PortalDialog
+                    isOpen={Boolean(selectedBadge)}
+                    onClose={() => setSelectedBadge(null)}
+                    maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                    panelClassName="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[14px] p-6 arch-soft-shadow border border-limestone-200/10 dark:border-slate-800 relative"
+                    ariaLabel={selectedBadge?.name || 'Rozet Detayı'}
+                >
+                    {selectedBadge && (
+                        <>
                             <button
+                                type="button"
                                 onClick={() => setSelectedBadge(null)}
                                 aria-label="Kapat"
                                 className="absolute top-3 right-3 min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800"
@@ -718,114 +939,111 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                                     </div>
                                 )}
                             </div>
-                        </div>
-                    </div>
-                )}
+                        </>
+                    )}
+                </PortalDialog>
 
                 {/* Rank Modal */}
-                {showRankModal && (
-                    <div
-                        className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/55 backdrop-blur-sm animate-fade-in"
-                        style={{
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                        }}
-                        onClick={() => setShowRankModal(false)}
-                    >
-                        <div
-                            className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface w-full max-w-sm h-[80vh] max-h-full rounded-[14px] arch-soft-shadow animate-scale-up border border-limestone-200/10 dark:border-slate-800 flex flex-col overflow-hidden"
-                            onClick={e => e.stopPropagation()}
-                        >
-                            <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800 flex justify-between items-center shrink-0">
-                                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 flex items-center gap-2">
-                                    <Trophy className="text-gold-500 dark:text-gold-400" size={18} />
-                                    <span>Rütbe Ağacı</span>
-                                </h3>
-                                <button
-                                    onClick={() => setShowRankModal(false)}
-                                    aria-label="Kapat"
-                                    className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400"
-                                >
-                                    <X size={19} />
-                                </button>
-                            </div>
-
-                            <div className="flex-1 overflow-y-auto no-scrollbar p-4 space-y-2.5 pb-8">
-                                {RANKS.map((rank) => {
-                                    const isUnlocked = stats.xp >= rank.minXp;
-                                    const isCurrent = rank.level === stats.level;
-                                    const isNext = rank.level === stats.level + 1;
-                                    const remainingXP = Math.max(0, rank.minXp - stats.xp);
-                                    const estimatedTasks = Math.ceil(remainingXP / 50);
-
-                                    return (
-                                        <div
-                                            key={rank.level}
-                                            className={`p-3.5 rounded-[10px] border transition-colors ${
-                                                isCurrent
-                                                    ? 'bg-emerald-50/70 dark:bg-emerald-900/20 border-emerald-600/50'
-                                                    : isUnlocked
-                                                        ? 'bg-warm-50/90 dark:bg-slate-800/50 border-limestone-200/10 dark:border-slate-800'
-                                                        : 'bg-warm-100/60 dark:bg-slate-900 border-slate-200/50 dark:border-slate-800/60 opacity-70'
-                                            }`}
-                                        >
-                                            <div className="flex justify-between items-center">
-                                                <div className="flex items-center gap-3">
-                                                    <div
-                                                        className={`w-8 h-8 rounded-[7px] flex items-center justify-center text-xs font-mono font-semibold tabular-nums ${
-                                                            isCurrent
-                                                                ? 'bg-emerald-600 text-white'
-                                                                : isUnlocked
-                                                                    ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
-                                                                    : 'bg-warm-200 dark:bg-slate-800 text-slate-500'
-                                                        }`}
-                                                    >
-                                                        {rank.level}
-                                                    </div>
-                                                    <div>
-                                                        <span
-                                                            className={`text-sm font-semibold block ${
-                                                                isCurrent
-                                                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                                                    : 'text-slate-900 dark:text-slate-100'
-                                                            }`}
-                                                        >
-                                                            {rank.name}
-                                                        </span>
-                                                        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                                                            {rank.minXp} XP
-                                                        </span>
-                                                    </div>
-                                                </div>
-                                                {isCurrent && (
-                                                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                                                        Mevcut
-                                                    </span>
-                                                )}
-                                                {!isUnlocked && !isNext && <Lock size={15} className="text-slate-400" />}
-                                                {isUnlocked && !isCurrent && <Check size={16} className="text-emerald-600 dark:text-emerald-400" />}
-                                            </div>
-
-                                            {isNext && (
-                                                <div className="mt-3 space-y-2">
-                                                    <div className="w-full h-1.5 bg-warm-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                                                        <div
-                                                            className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-500"
-                                                            style={{ width: `${Math.min(100, (stats.xp / rank.minXp) * 100)}%` }}
-                                                        />
-                                                    </div>
-                                                    <p className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-                                                        Sonraki rütbe için <b>{remainingXP} XP</b> (yaklaşık <b>{estimatedTasks} görev</b>) gerekiyor.
-                                                    </p>
-                                                </div>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
+                <PortalSheet
+                    isOpen={showRankModal}
+                    onClose={() => setShowRankModal(false)}
+                    alignDesktopCenter
+                    maxWidthClass="max-w-[480px] sm:max-w-[540px]"
+                    heightClass="h-[min(84dvh,calc(var(--vvh,100dvh)-16px))]"
+                    ariaLabel="Rütbe Ağacı"
+                >
+                    <div className="px-5 pt-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+                        <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+                        <div className="flex justify-between items-center">
+                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                                <Trophy className="text-gold-500 dark:text-gold-400" size={18} />
+                                <span>Rütbe Ağacı</span>
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setShowRankModal(false)}
+                                aria-label="Kapat"
+                                className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400"
+                            >
+                                <X size={19} />
+                            </button>
                         </div>
                     </div>
-                )}
+
+                    <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 space-y-2.5 pb-8">
+                        {RANKS.map((rank) => {
+                            const isUnlocked = stats.xp >= rank.minXp;
+                            const isCurrent = rank.level === stats.level;
+                            const isNext = rank.level === stats.level + 1;
+                            const remainingXP = Math.max(0, rank.minXp - stats.xp);
+                            const estimatedTasks = Math.ceil(remainingXP / 50);
+
+                            return (
+                                <div
+                                    key={rank.level}
+                                    className={`p-3.5 rounded-[10px] border transition-colors ${
+                                        isCurrent
+                                            ? 'bg-emerald-50/70 dark:bg-emerald-900/20 border-emerald-600/50'
+                                            : isUnlocked
+                                                ? 'bg-warm-50/90 dark:bg-slate-800/50 border-limestone-200/10 dark:border-slate-800'
+                                                : 'bg-warm-100/60 dark:bg-slate-900 border-slate-200/50 dark:border-slate-800/60 opacity-70'
+                                    }`}
+                                >
+                                    <div className="flex justify-between items-center">
+                                        <div className="flex items-center gap-3">
+                                            <div
+                                                className={`w-8 h-8 rounded-[7px] flex items-center justify-center text-xs font-mono font-semibold tabular-nums ${
+                                                    isCurrent
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : isUnlocked
+                                                            ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
+                                                            : 'bg-warm-200 dark:bg-slate-800 text-slate-500'
+                                                }`}
+                                            >
+                                                {rank.level}
+                                            </div>
+                                            <div>
+                                                <span
+                                                    className={`text-sm font-semibold block ${
+                                                        isCurrent
+                                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                                            : 'text-slate-900 dark:text-slate-100'
+                                                    }`}
+                                                >
+                                                    {rank.name}
+                                                </span>
+                                                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                                    {rank.minXp} XP
+                                                </span>
+                                            </div>
+                                        </div>
+                                        {isCurrent && (
+                                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                                Mevcut
+                                            </span>
+                                        )}
+                                        {!isUnlocked && !isNext && <Lock size={15} className="text-slate-400" />}
+                                        {isUnlocked && !isCurrent && <Check size={16} className="text-emerald-600 dark:text-emerald-400" />}
+                                    </div>
+
+                                    {isNext && (
+                                        <div className="mt-3 space-y-2">
+                                            <div className="w-full h-1.5 bg-warm-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                                                <div
+                                                    className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-500"
+                                                    style={{ width: `${Math.min(100, (stats.xp / rank.minXp) * 100)}%` }}
+                                                />
+                                            </div>
+                                            <p className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                                Sonraki rütbe için <b>{remainingXP} XP</b> (yaklaşık <b>{estimatedTasks} görev</b>) gerekiyor.
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </PortalSheet>
             </div>
         </div>
     );

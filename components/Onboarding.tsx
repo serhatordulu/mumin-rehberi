@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronRight, ChevronLeft, Bell, Check } from './Icons';
-import { NotificationService } from '../services/notificationService';
 import onboardingVakitImg from '../src/assets/images/onboarding_vakit_qibla_1796118468282.jpg';
 import onboardingQuranImg from '../src/assets/images/onboarding_quran_dhikr_1796118468167.jpg';
 import onboardingPeaceImg from '../src/assets/images/onboarding_peace_guidance_1796118469508.jpg';
@@ -14,7 +13,7 @@ const SLIDES = [
     {
         kicker: '01 · Vakit ve Kıble',
         title: 'Şehrinize özel vakitler ve doğru kıble yönü',
-        desc: 'Diyanet resmi namaz vakitlerini takip edin, kalibre edilmiş kıble pusulasıyla yönünüzü bulun ve çevrenizdeki camilere kolayca ulaşın.',
+        desc: 'Diyanet verilerine dayalı namaz vakitlerini takip edin, kalibre edilmiş kıble pusulasıyla yönünüzü bulun ve çevrenizdeki camilere kolayca ulaşın.',
         image: onboardingVakitImg,
     },
     {
@@ -26,7 +25,7 @@ const SLIDES = [
     {
         kicker: '03 · Vakit ve Dua Hatırlatıcı',
         title: 'Önemli vakitleri ve dualarınızı kaçırmayın',
-        desc: 'Ezan vakitlerinde ve belirlediğiniz günlerde özel dua hatırlatmaları almak için bildirim izni verin. Tercihlerinizi dilediğiniz an değiştirebilirsiniz.',
+        desc: 'Vakit alarmlarını veya özel dua hatırlatıcılarını dilediğiniz zaman açabilirsiniz; bildirim izni yalnızca siz bir alarm ya da hatırlatıcı etkinleştirdiğinizde istenir.',
         image: onboardingPeaceImg,
         isPermissionStep: true,
     },
@@ -34,7 +33,6 @@ const SLIDES = [
 
 export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
     const [step, setStep] = useState(0);
-    const [permissionRequested, setPermissionRequested] = useState(false);
 
     const finishOnboarding = () => {
         try {
@@ -46,21 +44,10 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
         onComplete();
     };
 
-    const handleNext = async () => {
+    const handleNext = () => {
         if (step < SLIDES.length - 1) {
             setStep((s) => s + 1);
             return;
-        }
-        if (!permissionRequested) {
-            setPermissionRequested(true);
-            try {
-                const granted = await NotificationService.requestPermissions();
-                if (granted) {
-                    NotificationService.scheduleDailyEngagementNotifications();
-                }
-            } catch {
-                // Continue gracefully if native notification permission prompt is dismissed
-            }
         }
         finishOnboarding();
     };
@@ -69,15 +56,17 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
 
     return (
         <div
-            className="fixed inset-0 z-[9999] bg-white dark:bg-slate-950 text-slate-900 dark:text-white flex flex-col max-w-[430px] mx-auto border-x border-slate-200/80 dark:border-slate-800 overflow-hidden"
+            className="fixed inset-x-0 z-[9999] bg-white dark:bg-slate-950 text-slate-900 dark:text-white flex flex-col w-full max-w-[480px] sm:max-w-[680px] md:max-w-[820px] mx-auto sm:border-x border-slate-200/80 dark:border-slate-800 overflow-hidden"
             style={{
+                top: 'var(--vv-offset-top, 0px)',
+                height: 'var(--vvh, 100dvh)',
                 paddingTop: 'calc(max(var(--sat, 0px), 10px))',
                 paddingBottom: 'calc(max(var(--sab, 0px), 12px))',
             }}
         >
             {/* Top Bar */}
-            <div className="flex items-center justify-between px-4 pb-2 shrink-0">
-                <span className="font-display text-base font-medium tracking-tight text-slate-900 dark:text-white truncate">
+            <div className="flex items-center justify-between px-4 sm:px-6 pb-2 shrink-0">
+                <span className="font-display text-base sm:text-lg font-medium tracking-tight text-slate-900 dark:text-white truncate">
                     Mümin Rehberi
                 </span>
                 <button
@@ -90,7 +79,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
             </div>
 
             {/* Slide Content */}
-            <div className="flex-1 min-h-0 flex flex-col justify-center px-5 py-2 overflow-y-auto no-scrollbar">
+            <div className="flex-1 min-h-0 flex flex-col justify-center px-5 sm:px-8 py-2 overflow-y-auto no-scrollbar">
                 <AnimatePresence mode="wait">
                     <motion.div
                         key={step}
@@ -98,9 +87,9 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -10 }}
                         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                        className="flex flex-col justify-center space-y-5"
+                        className="flex flex-col justify-center space-y-4 sm:space-y-5 max-w-xl w-full mx-auto"
                     >
-                        <div className="relative w-full aspect-[4/3] max-h-[34dvh] rounded-[14px] overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm shrink-0">
+                        <div className="relative w-full aspect-[4/3] max-h-[26dvh] xs:max-h-[30dvh] sm:max-h-[36dvh] rounded-[14px] overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm shrink-0">
                             <img
                                 src={slide.image}
                                 alt={slide.title}
@@ -110,11 +99,11 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                             <div className="absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-transparent pointer-events-none" />
                         </div>
 
-                        <div className="space-y-2.5 px-0.5">
+                        <div className="space-y-2 px-0.5">
                             <p className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 tracking-wide">
                                 {slide.kicker}
                             </p>
-                            <h2 className="font-display text-2xl font-medium text-slate-900 dark:text-white leading-snug text-balance">
+                            <h2 className="font-display text-xl sm:text-2xl font-medium text-slate-900 dark:text-white leading-snug text-balance">
                                 {slide.title}
                             </h2>
                             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -166,8 +155,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                     >
                         {slide.isPermissionStep ? (
                             <>
-                                <Bell size={18} />
-                                <span>Bildirimlere İzin Ver ve Başla</span>
+                                <Check size={18} />
+                                <span>Başla</span>
                             </>
                         ) : (
                             <>
@@ -179,14 +168,10 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                 </div>
 
                 {slide.isPermissionStep && (
-                    <button
-                        type="button"
-                        onClick={finishOnboarding}
-                        className="w-full min-h-[42px] mt-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                        <Check size={14} />
-                        <span>İzin vermeden devam et</span>
-                    </button>
+                    <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
+                        <Bell size={12} />
+                        <span>İzinler yalnızca ilgili özelliği açtığınızda istenir</span>
+                    </p>
                 )}
             </div>
         </div>

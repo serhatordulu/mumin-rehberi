@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import {
   ChevronLeft, Share2, Download, Copy, Check, PenLine, RefreshCcw, AppIcon
@@ -169,6 +171,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
   const [senderName, setSenderName] = useState<string>('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     try {
@@ -191,14 +194,21 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
     }
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const activeOccasion = OCCASIONS.find((o) => o.id === occasion) || OCCASIONS[0];
   const activeTheme = THEMES.find((t) => t.id === themeId) || THEMES[0];
 
   const showToast = (msg: string) => {
     setFeedback(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
       setFeedback((prev) => (prev === msg ? null : prev));
-    }, 2000);
+    }, 2400);
   };
 
   const handleSelectOccasion = (next: OccasionConfig) => {
@@ -213,7 +223,11 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
     if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
   };
 
-  const renderCardCanvasBlob = async (): Promise<Blob | null> => {
+  const renderCardCanvas = async (): Promise<HTMLCanvasElement | null> => {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+
     const canvas = document.createElement('canvas');
     canvas.width = 1080;
     canvas.height = 1350;
@@ -306,14 +320,71 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
     ctx.font = '500 24px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.fillText('Mümin Rehberi', canvas.width / 2, 1230);
 
+    return canvas;
+  };
+
+  const renderCardCanvasBlob = async (): Promise<Blob | null> => {
+    const canvas = await renderCardCanvas();
+    if (!canvas) return null;
     return new Promise((resolve) => {
       canvas.toBlob((blob) => resolve(blob), 'image/png', 0.95);
     });
   };
 
+  const renderCardCanvasBase64 = async (): Promise<string | null> => {
+    const canvas = await renderCardCanvas();
+    if (!canvas) return null;
+    const dataUrl = canvas.toDataURL('image/png', 0.95);
+    const commaIdx = dataUrl.indexOf(',');
+    return commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  };
+
+  const writeNativePngFile = async (directory: Directory, fileName: string): Promise<string | null> => {
+    const base64Data = await renderCardCanvasBase64();
+    if (!base64Data) return null;
+    const result = await Filesystem.writeFile({
+      path: fileName,
+      data: base64Data,
+      directory,
+      recursive: true,
+    });
+    return result.uri;
+  };
+
   const handleDownloadPng = async () => {
     setIsExporting(true);
+    const timestamp = Date.now();
+
     try {
+      if (Capacitor.isNativePlatform()) {
+        const docsPath = `MuminRehberi/mumin-rehberi-${occasion}-${timestamp}.png`;
+        try {
+          const savedUri = await writeNativePngFile(Directory.Documents, docsPath);
+          if (savedUri) {
+            showToast('Kart görseli Belgeler/MuminRehberi klasörüne kaydedildi.');
+            if (vibrationEnabled && navigator.vibrate) navigator.vibrate(25);
+            return;
+          }
+        } catch {
+          // Scoped storage on some Android versions restricts Documents; fall back to Cache + native save sheet
+        }
+
+        const cacheUri = await writeNativePngFile(
+          Directory.Cache,
+          `mumin-rehberi-${occasion}-${timestamp}.png`
+        );
+        if (!cacheUri) {
+          showToast('Kart görseli hazırlanamadı.');
+          return;
+        }
+        await Share.share({
+          title: cardTitle.trim() || activeOccasion.defaultTitle,
+          files: [cacheUri],
+          dialogTitle: 'Görseli Kaydet veya Paylaş',
+        });
+        return;
+      }
+
       const blob = await renderCardCanvasBlob();
       if (!blob) {
         showToast('Kart görseli hazırlanamadı.');
@@ -328,6 +399,11 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast('Kart görseli indirildi.');
+    } catch (err: any) {
+      const msg = String(err?.message || err || '').toLowerCase();
+      if (!msg.includes('cancel') && !msg.includes('abort')) {
+        showToast('Kart görseli kaydedilemedi.');
+      }
     } finally {
       setIsExporting(false);
     }
@@ -338,16 +414,39 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
     const fullText = `${cardTitle.trim()}\n\n${messageText.trim()}${senderName.trim() ? `\n\n— ${senderName.trim()}` : ''}\n\nMümin Rehberi`;
 
     try {
-      const blob = await renderCardCanvasBlob();
-      if (blob && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
-        const file = new File([blob], `mumin-rehberi-${occasion}.png`, { type: 'image/png' });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            title: cardTitle.trim(),
-            text: fullText,
-            files: [file],
-          });
-          return;
+      if (Capacitor.isNativePlatform()) {
+        const cacheUri = await writeNativePngFile(
+          Directory.Cache,
+          `mumin-rehberi-${occasion}-${Date.now()}.png`
+        );
+        if (cacheUri) {
+          try {
+            await Share.share({
+              title: cardTitle.trim() || activeOccasion.defaultTitle,
+              text: fullText,
+              files: [cacheUri],
+              dialogTitle: 'Tebrik Kartını Paylaş',
+            });
+            return;
+          } catch (fileShareErr: any) {
+            const msg = String(fileShareErr?.message || fileShareErr || '').toLowerCase();
+            if (msg.includes('cancel') || msg.includes('abort')) {
+              return;
+            }
+          }
+        }
+      } else {
+        const blob = await renderCardCanvasBlob();
+        if (blob && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+          const file = new File([blob], `mumin-rehberi-${occasion}.png`, { type: 'image/png' });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              title: cardTitle.trim(),
+              text: fullText,
+              files: [file],
+            });
+            return;
+          }
         }
       }
 
@@ -419,7 +518,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
       )}
 
       {/* Scrollable Studio */}
-      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 space-y-4 pb-8">
+      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 sm:p-5 space-y-4 pb-8">
         {/* Occasion Tabs */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {OCCASIONS.map((item) => {
@@ -429,7 +528,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectOccasion(item)}
-                className={`min-h-[42px] px-2.5 py-2 rounded-[9px] text-xs font-semibold border transition-all text-center whitespace-nowrap truncate ${
+                className={`min-h-[44px] px-2.5 py-2 rounded-[9px] text-xs font-semibold border transition-all text-center whitespace-nowrap truncate ${
                   active
                     ? 'bg-emerald-600 border-emerald-600 text-white'
                     : 'limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border-limestone-200/10 dark:border-slate-800 text-slate-700 dark:text-slate-300'
@@ -441,240 +540,246 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
           })}
         </div>
 
-        {/* Live Card Preview */}
-        <div
-          className="relative w-full max-w-[330px] mx-auto aspect-[4/5] rounded-[16px] p-5 flex flex-col items-center justify-between text-center overflow-hidden shadow-md transition-colors duration-200"
-          style={{
-            background: `linear-gradient(180deg, ${activeTheme.bg} 0%, ${activeTheme.bgGradientEnd} 100%)`,
-          }}
-        >
-          {/* Architectural Frame */}
-          <div
-            className="absolute inset-3.5 rounded-[12px] pointer-events-none"
-            style={{ border: `1px solid ${activeTheme.borderColor}`, opacity: 0.45 }}
-          />
-          <div
-            className="absolute inset-5 rounded-[8px] pointer-events-none"
-            style={{ border: `1px solid ${activeTheme.borderColor}`, opacity: 0.22 }}
-          />
-
-          {/* Top Crescent Motif */}
-          <div className="relative z-10 pt-2 flex flex-col items-center">
-            <svg width="52" height="36" viewBox="0 0 52 36" fill="none" aria-hidden="true">
-              <path
-                d="M6 34C6 19.6406 14.9543 8 26 8C37.0457 8 46 19.6406 46 34"
-                stroke={activeTheme.borderColor}
-                strokeOpacity="0.45"
-                strokeWidth="1.5"
-              />
-              <circle cx="26" cy="20" r="7.5" fill={activeTheme.accentColor} />
-              <circle cx="29" cy="18.5" r="6.2" fill={activeTheme.bg} />
-            </svg>
-            <span
-              className="text-[11px] font-semibold tracking-wide mt-1"
-              style={{ color: activeTheme.mutedColor }}
-            >
-              {activeOccasion.subLabel}
-            </span>
-          </div>
-
-          {/* Center Title & Message */}
-          <div className="relative z-10 px-3 space-y-3 my-auto">
-            <h3
-              className="font-display text-2xl font-medium leading-snug text-balance"
-              style={{ color: activeTheme.titleColor }}
-            >
-              {cardTitle.trim() || activeOccasion.defaultTitle}
-            </h3>
+        <div className="grid grid-cols-1 lg:grid-cols-2 lg:items-start gap-4 lg:gap-6">
+          {/* Live Card Preview */}
+          <div className="lg:sticky lg:top-2">
             <div
-              className="w-14 h-0.5 mx-auto rounded-full"
-              style={{ backgroundColor: activeTheme.accentColor, opacity: 0.65 }}
-            />
-            <p
-              className="text-sm leading-relaxed"
-              style={{ color: activeTheme.textColor }}
+              className="relative w-full max-w-[330px] sm:max-w-[360px] mx-auto aspect-[4/5] rounded-[16px] p-5 flex flex-col items-center justify-between text-center overflow-hidden shadow-md transition-colors duration-200"
+              style={{
+                background: `linear-gradient(180deg, ${activeTheme.bg} 0%, ${activeTheme.bgGradientEnd} 100%)`,
+              }}
             >
-              {messageText.trim() || activeOccasion.messages[0]}
-            </p>
+              {/* Architectural Frame */}
+              <div
+                className="absolute inset-3.5 rounded-[12px] pointer-events-none"
+                style={{ border: `1px solid ${activeTheme.borderColor}`, opacity: 0.45 }}
+              />
+              <div
+                className="absolute inset-5 rounded-[8px] pointer-events-none"
+                style={{ border: `1px solid ${activeTheme.borderColor}`, opacity: 0.22 }}
+              />
+
+              {/* Top Crescent Motif */}
+              <div className="relative z-10 pt-2 flex flex-col items-center">
+                <svg width="52" height="36" viewBox="0 0 52 36" fill="none" aria-hidden="true">
+                  <path
+                    d="M6 34C6 19.6406 14.9543 8 26 8C37.0457 8 46 19.6406 46 34"
+                    stroke={activeTheme.borderColor}
+                    strokeOpacity="0.45"
+                    strokeWidth="1.5"
+                  />
+                  <circle cx="26" cy="20" r="7.5" fill={activeTheme.accentColor} />
+                  <circle cx="29" cy="18.5" r="6.2" fill={activeTheme.bg} />
+                </svg>
+                <span
+                  className="text-[11px] font-semibold tracking-wide mt-1"
+                  style={{ color: activeTheme.mutedColor }}
+                >
+                  {activeOccasion.subLabel}
+                </span>
+              </div>
+
+              {/* Center Title & Message */}
+              <div className="relative z-10 px-3 space-y-3 my-auto">
+                <h3
+                  className="font-display text-2xl font-medium leading-snug text-balance"
+                  style={{ color: activeTheme.titleColor }}
+                >
+                  {cardTitle.trim() || activeOccasion.defaultTitle}
+                </h3>
+                <div
+                  className="w-14 h-0.5 mx-auto rounded-full"
+                  style={{ backgroundColor: activeTheme.accentColor, opacity: 0.65 }}
+                />
+                <p
+                  className="text-sm leading-relaxed"
+                  style={{ color: activeTheme.textColor }}
+                >
+                  {messageText.trim() || activeOccasion.messages[0]}
+                </p>
+              </div>
+
+              {/* Signature & Mark */}
+              <div className="relative z-10 pb-2 space-y-1.5">
+                {senderName.trim() && (
+                  <p
+                    className="font-display text-sm font-medium"
+                    style={{ color: activeTheme.accentColor }}
+                  >
+                    — {senderName.trim()}
+                  </p>
+                )}
+                <p
+                  className="text-[10px] font-medium tracking-wide opacity-70"
+                  style={{ color: activeTheme.mutedColor }}
+                >
+                  Mümin Rehberi
+                </p>
+              </div>
+            </div>
           </div>
 
-          {/* Signature & Mark */}
-          <div className="relative z-10 pb-2 space-y-1.5">
-            {senderName.trim() && (
-              <p
-                className="font-display text-sm font-medium"
-                style={{ color: activeTheme.accentColor }}
+          <div className="space-y-4 min-w-0">
+            {/* Theme Selector */}
+            <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-4 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Kart Teması
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {activeTheme.label}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {THEMES.map((theme) => {
+                  const selected = theme.id === themeId;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      onClick={() => setThemeId(theme.id)}
+                      className={`min-h-[48px] px-2 py-2 rounded-[9px] border flex flex-col items-center justify-center gap-1.5 transition-all ${
+                        selected
+                          ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-500'
+                          : 'border-slate-200/80 dark:border-slate-800 bg-warm-100/70 dark:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className={`w-5 h-5 rounded-full border-2 ${theme.swatchClass}`} />
+                      <span className="text-[10px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-full">
+                        {theme.label.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Preset Messages */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Hazır Tebrik Mesajları
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = activeOccasion.messages.indexOf(messageText);
+                    const next = activeOccasion.messages[(idx + 1) % activeOccasion.messages.length];
+                    handleSelectPresetMessage(next);
+                  }}
+                  className="min-h-[36px] px-2 text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1"
+                >
+                  <AppIcon icon={RefreshCcw} size={13} /> Değiştir
+                </button>
+              </div>
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                {activeOccasion.messages.map((msg, i) => {
+                  const active = messageText === msg;
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => handleSelectPresetMessage(msg)}
+                      className={`min-w-[210px] max-w-[240px] p-3 rounded-[10px] border text-left text-xs leading-relaxed shrink-0 transition-all ${
+                        active
+                          ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-600/50 text-slate-900 dark:text-slate-100'
+                          : 'limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border-limestone-200/10 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <p className="line-clamp-3">{msg}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Title, Message & Signature */}
+            <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-4 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                  <AppIcon icon={PenLine} size={13} className="text-emerald-600 dark:text-emerald-400" />
+                  <span>Kart Başlığı</span>
+                </label>
+                <input
+                  type="text"
+                  value={cardTitle}
+                  onChange={(e) => setCardTitle(e.target.value)}
+                  onFocus={(e) => {
+                    const t = e.currentTarget;
+                    setTimeout(() => t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
+                  }}
+                  placeholder="Örn. Hayırlı Cumalar"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-[9px] bg-warm-100/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                  Mesajınız
+                </label>
+                <textarea
+                  rows={3}
+                  value={messageText}
+                  onChange={(e) => setMessageText(e.target.value)}
+                  onFocus={(e) => {
+                    const t = e.currentTarget;
+                    setTimeout(() => t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
+                  }}
+                  placeholder="Tebrik mesajınızı yazın..."
+                  className="w-full px-3.5 py-2.5 rounded-[9px] bg-warm-100/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600 resize-none leading-relaxed"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                  Gönderen İmza (İsteğe Bağlı)
+                </label>
+                <input
+                  type="text"
+                  value={senderName}
+                  onChange={(e) => setSenderName(e.target.value)}
+                  onFocus={(e) => {
+                    const t = e.currentTarget;
+                    setTimeout(() => t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
+                  }}
+                  placeholder="Örn. Ahmet Yılmaz ve Ailesi"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-[9px] bg-warm-100/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+
+            {/* Share & Download Actions */}
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={handleShareCard}
+                className="w-full min-h-[48px] px-4 py-3 rounded-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-60"
               >
-                — {senderName.trim()}
-              </p>
-            )}
-            <p
-              className="text-[10px] font-medium tracking-wide opacity-70"
-              style={{ color: activeTheme.mutedColor }}
-            >
-              Mümin Rehberi
-            </p>
-          </div>
-        </div>
+                <AppIcon icon={Share2} size={17} />
+                <span>Tebrik Kartını Paylaş</span>
+              </button>
 
-        {/* Theme Selector */}
-        <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-4 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Kart Teması
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {activeTheme.label}
-            </span>
-          </div>
-          <div className="grid grid-cols-4 gap-2">
-            {THEMES.map((theme) => {
-              const selected = theme.id === themeId;
-              return (
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
-                  key={theme.id}
                   type="button"
-                  onClick={() => setThemeId(theme.id)}
-                  className={`min-h-[48px] px-2 py-2 rounded-[9px] border flex flex-col items-center justify-center gap-1.5 transition-all ${
-                    selected
-                      ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-500'
-                      : 'border-slate-200/80 dark:border-slate-800 bg-warm-100/70 dark:bg-slate-800/60'
-                  }`}
+                  disabled={isExporting}
+                  onClick={handleDownloadPng}
+                  className="min-h-[44px] px-3 py-2.5 rounded-[9px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
                 >
-                  <span className={`w-5 h-5 rounded-full border-2 ${theme.swatchClass}`} />
-                  <span className="text-[10px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-full">
-                    {theme.label.split(' ')[0]}
-                  </span>
+                  <AppIcon icon={Download} size={15} className="text-emerald-700 dark:text-emerald-400" />
+                  <span>Görseli İndir</span>
                 </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Preset Messages */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Hazır Tebrik Mesajları
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const idx = activeOccasion.messages.indexOf(messageText);
-                const next = activeOccasion.messages[(idx + 1) % activeOccasion.messages.length];
-                handleSelectPresetMessage(next);
-              }}
-              className="min-h-[36px] px-2 text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1"
-            >
-              <AppIcon icon={RefreshCcw} size={13} /> Değiştir
-            </button>
-          </div>
-          <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-            {activeOccasion.messages.map((msg, i) => {
-              const active = messageText === msg;
-              return (
                 <button
-                  key={i}
                   type="button"
-                  onClick={() => handleSelectPresetMessage(msg)}
-                  className={`min-w-[210px] max-w-[240px] p-3 rounded-[10px] border text-left text-xs leading-relaxed shrink-0 transition-all ${
-                    active
-                      ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-600/50 text-slate-900 dark:text-slate-100'
-                      : 'limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border-limestone-200/10 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
+                  onClick={handleCopyText}
+                  className="min-h-[44px] px-3 py-2.5 rounded-[9px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
                 >
-                  <p className="line-clamp-3">{msg}</p>
+                  <AppIcon icon={feedback?.includes('kopyalandı') ? Check : Copy} size={15} className="text-emerald-700 dark:text-emerald-400" />
+                  <span>Metni Kopyala</span>
                 </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Custom Title, Message & Signature */}
-        <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-4 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow space-y-3">
-          <div>
-            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
-              <AppIcon icon={PenLine} size={13} className="text-emerald-600 dark:text-emerald-400" />
-              <span>Kart Başlığı</span>
-            </label>
-            <input
-              type="text"
-              value={cardTitle}
-              onChange={(e) => setCardTitle(e.target.value)}
-              onFocus={(e) => {
-                const t = e.currentTarget;
-                setTimeout(() => t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
-              }}
-              placeholder="Örn. Hayırlı Cumalar"
-              className="w-full min-h-[44px] px-3.5 py-2 rounded-[9px] bg-warm-100/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
-              Mesajınız
-            </label>
-            <textarea
-              rows={3}
-              value={messageText}
-              onChange={(e) => setMessageText(e.target.value)}
-              onFocus={(e) => {
-                const t = e.currentTarget;
-                setTimeout(() => t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
-              }}
-              placeholder="Tebrik mesajınızı yazın..."
-              className="w-full px-3.5 py-2.5 rounded-[9px] bg-warm-100/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600 resize-none leading-relaxed"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
-              Gönderen İmza (İsteğe Bağlı)
-            </label>
-            <input
-              type="text"
-              value={senderName}
-              onChange={(e) => setSenderName(e.target.value)}
-              onFocus={(e) => {
-                const t = e.currentTarget;
-                setTimeout(() => t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
-              }}
-              placeholder="Örn. Ahmet Yılmaz ve Ailesi"
-              className="w-full min-h-[44px] px-3.5 py-2 rounded-[9px] bg-warm-100/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
-            />
-          </div>
-        </div>
-
-        {/* Share & Download Actions */}
-        <div className="space-y-2.5">
-          <button
-            type="button"
-            disabled={isExporting}
-            onClick={handleShareCard}
-            className="w-full min-h-[48px] px-4 py-3 rounded-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-60"
-          >
-            <AppIcon icon={Share2} size={17} />
-            <span>Tebrik Kartını Paylaş</span>
-          </button>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={isExporting}
-              onClick={handleDownloadPng}
-              className="min-h-[44px] px-3 py-2.5 rounded-[9px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
-            >
-              <AppIcon icon={Download} size={15} className="text-emerald-700 dark:text-emerald-400" />
-              <span>Görseli İndir</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyText}
-              className="min-h-[44px] px-3 py-2.5 rounded-[9px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
-            >
-              <AppIcon icon={feedback?.includes('kopyalandı') ? Check : Copy} size={15} className="text-emerald-700 dark:text-emerald-400" />
-              <span>Metni Kopyala</span>
-            </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

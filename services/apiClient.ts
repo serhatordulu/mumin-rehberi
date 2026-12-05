@@ -4,7 +4,7 @@ const LOCAL_HTTP_HOSTS = new Set(['localhost', '127.0.0.1']);
 
 export const getConfiguredApiBaseUrl = (): string => {
   const raw = (import.meta.env.VITE_API_BASE_URL || '').trim();
-  if (!raw) return '';
+  if (!raw || raw === 'undefined' || raw === 'null') return '';
 
   try {
     const parsed = new URL(raw);

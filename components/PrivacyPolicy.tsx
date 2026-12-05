@@ -130,7 +130,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                                     Üçüncü Taraf İçerik ve Harita Sağlayıcıları
                                 </h4>
                                 <ul className="list-disc list-inside text-xs text-slate-600 dark:text-slate-400 space-y-1.5 leading-relaxed">
-                                    <li><strong>Diyanet Resmi Vakitler &amp; Aladhan API:</strong> İl ve ilçeye göre günlük ve aylık namaz vakitlerini getirmek için kullanılır.</li>
+                                    <li><strong>Diyanet Verilerine Dayalı Vakitler &amp; Aladhan API:</strong> İl ve ilçeye göre günlük ve aylık namaz vakitlerini getirmek için kullanılır.</li>
                                     <li><strong>OpenStreetMap (Overpass &amp; Nominatim):</strong> Yalnızca &ldquo;Yakınlardaki Camiler&rdquo; açıldığında seçili koordinat çevresindeki camileri sorgular.</li>
                                     <li><strong>Kur&apos;an, Meal &amp; Ses Kaynakları:</strong> Sure metinleri, Diyanet/Elmalılı tefsirleri ve sesli tilavet dosyalarını indirir.</li>
                                     <li><strong>Dini Asistan:</strong> Yalnızca soru sorduğunuzda güvenli sunucu bağlantısı üzerinden anlık yanıt üretir; sohbet geçmişiniz sunucuda tutulmaz.</li>

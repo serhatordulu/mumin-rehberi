@@ -12,6 +12,7 @@ import { normalizeTurkishSearch } from '../data/turkey_data';
 import { Surah, Verse } from '../types';
 import { checkQuranDataExists, saveQuranToDB, getSurahFromDB, clearQuranDB } from '../services/db';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { recordReadingActivity } from '../services/statsService';
 import {
     HatimGoalUnit,
@@ -168,7 +169,7 @@ const QuranListSkeleton = () => (
 );
 
 export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boolean }> = ({ onBack, initialMemoMode = false }) => {
-    const { vibrationEnabled, registerBackHandler, isKeyboardOpen } = useApp();
+    const { vibrationEnabled, registerBackHandler } = useApp();
     const [view, setView] = useState<'loading' | 'download' | 'list' | 'reader'>('loading');
     const [downloadProgress, setDownloadProgress] = useState(0);
     const [downloadStep, setDownloadStep] = useState("");
@@ -354,7 +355,16 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             const json = await response.json();
             if (!isMountedRef.current || controller.signal.aborted) return;
 
-            if (json?.data && typeof json.data.text === 'string' && json.data.text.trim()) {
+            if (
+                json &&
+                typeof json === 'object' &&
+                !Array.isArray(json) &&
+                json.data &&
+                typeof json.data === 'object' &&
+                !Array.isArray(json.data) &&
+                typeof json.data.text === 'string' &&
+                json.data.text.trim()
+            ) {
                 setTafsirContent(json.data.text);
             } else {
                 setTafsirContent("Bu kaynak için metin bulunamadı.");
@@ -380,11 +390,56 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         }
     };
 
+    const fetchQuranJsonWithRetry = async (
+        url: string,
+        errorLabel: string,
+        parentSignal: AbortSignal,
+        timeoutMs = 90000,
+        maxRetries = 1
+    ): Promise<any> => {
+        let lastError: unknown = null;
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            if (parentSignal.aborted) {
+                throw new DOMException('Aborted', 'AbortError');
+            }
+
+            const attemptController = new AbortController();
+            const onParentAbort = () => attemptController.abort();
+            parentSignal.addEventListener('abort', onParentAbort, { once: true });
+            const attemptTimeoutId = setTimeout(() => attemptController.abort(), timeoutMs);
+
+            try {
+                const res = await fetch(url, { signal: attemptController.signal });
+                if (!res.ok) {
+                    throw new Error(`${errorLabel} (HTTP ${res.status})`);
+                }
+                const json = await res.json();
+                if (!json || typeof json !== 'object' || Array.isArray(json)) {
+                    throw new Error(`${errorLabel} veri biçimi geçersiz.`);
+                }
+                return json;
+            } catch (err) {
+                lastError = err;
+                if (parentSignal.aborted) {
+                    throw err;
+                }
+                if (attempt < maxRetries) {
+                    await new Promise((r) => setTimeout(r, 800));
+                }
+            } finally {
+                clearTimeout(attemptTimeoutId);
+                parentSignal.removeEventListener('abort', onParentAbort);
+            }
+        }
+
+        throw lastError instanceof Error ? lastError : new Error(errorLabel);
+    };
+
     const handleDownload = async () => {
         downloadAbortRef.current?.abort();
         const controller = new AbortController();
         downloadAbortRef.current = controller;
-        const timeoutId = setTimeout(() => controller.abort(), 45000);
 
         setIsDownloading(true);
         setDownloadError(null);
@@ -393,36 +448,76 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         try {
             setDownloadStep("Arapça hat indiriliyor...");
             setDownloadProgress(15);
-            const arabicRes = await fetch('https://api.alquran.cloud/v1/quran/quran-uthmani', { signal: controller.signal });
-            if (!arabicRes.ok) throw new Error("Arapça veri sunucudan alınamadı.");
-            const arabicJson = await arabicRes.json();
+            const arabicJson = await fetchQuranJsonWithRetry(
+                'https://api.alquran.cloud/v1/quran/quran-uthmani',
+                'Arapça veri sunucudan alınamadı.',
+                controller.signal,
+                90000,
+                1
+            );
             setDownloadProgress(45);
 
             setDownloadStep("Diyanet meali indiriliyor...");
-            const turkishRes = await fetch('https://api.alquran.cloud/v1/quran/tr.diyanet', { signal: controller.signal });
-            if (!turkishRes.ok) throw new Error("Türkçe veri sunucudan alınamadı.");
-            const turkishJson = await turkishRes.json();
+            const turkishJson = await fetchQuranJsonWithRetry(
+                'https://api.alquran.cloud/v1/quran/tr.diyanet',
+                'Türkçe veri sunucudan alınamadı.',
+                controller.signal,
+                90000,
+                1
+            );
             setDownloadProgress(75);
 
-            setDownloadStep("Veriler hazırlanıyor...");
+            setDownloadStep("Veriler doğrulanıyor...");
             const arabicSurahs = arabicJson?.data?.surahs;
             const turkishSurahs = turkishJson?.data?.surahs;
-            if (!Array.isArray(arabicSurahs) || !Array.isArray(turkishSurahs) || arabicSurahs.length === 0) {
-                throw new Error("İndirilen Kur'an veri formatı geçersiz.");
+            if (
+                !Array.isArray(arabicSurahs) ||
+                !Array.isArray(turkishSurahs) ||
+                arabicSurahs.length !== 114 ||
+                turkishSurahs.length !== 114
+            ) {
+                throw new Error("İndirilen Kur'an verisi eksik (114 sure doğrulaması başarısız). Kaydedilmedi.");
             }
 
+            let totalAyahCount = 0;
             const processedData: Surah[] = arabicSurahs.map((surah: any, index: number) => {
                 const trSurah = turkishSurahs[index];
-                const rawAyahs = Array.isArray(surah?.ayahs) ? surah.ayahs : [];
-                const trAyahs = Array.isArray(trSurah?.ayahs) ? trSurah.ayahs : [];
+                if (
+                    !surah ||
+                    !trSurah ||
+                    typeof surah.number !== 'number' ||
+                    surah.number !== trSurah.number
+                ) {
+                    throw new Error("Sure sırası veya numarası eşleşmiyor.");
+                }
+
+                const rawAyahs = Array.isArray(surah.ayahs) ? surah.ayahs : null;
+                const trAyahs = Array.isArray(trSurah.ayahs) ? trSurah.ayahs : null;
+                if (!rawAyahs || !trAyahs || rawAyahs.length === 0 || rawAyahs.length !== trAyahs.length) {
+                    throw new Error(`${surah.number}. sure ayet sayıları eşleşmiyor.`);
+                }
+
                 const verses: Verse[] = rawAyahs.map((ayah: any, vIndex: number) => {
                     const trAyah = trAyahs[vIndex];
+                    if (
+                        !ayah ||
+                        !trAyah ||
+                        typeof ayah.number !== 'number' ||
+                        typeof ayah.numberInSurah !== 'number' ||
+                        typeof ayah.text !== 'string' ||
+                        !ayah.text.trim() ||
+                        typeof trAyah.text !== 'string' ||
+                        !trAyah.text.trim()
+                    ) {
+                        throw new Error(`${surah.number}. sure ${vIndex + 1}. ayet verisi geçersiz.`);
+                    }
+                    totalAyahCount += 1;
                     return {
                         id: ayah.number,
                         surah_id: surah.number,
                         verse_number: ayah.numberInSurah,
                         arabic: ayah.text,
-                        turkish: trAyah ? trAyah.text : "Meal bulunamadı"
+                        turkish: trAyah.text
                     };
                 });
 
@@ -431,10 +526,16 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     id: surah.number,
                     name: meta ? meta.name : surah.englishName,
                     slug: meta ? meta.name.toLowerCase() : String(surah.englishName || '').toLowerCase(),
-                    verse_count: rawAyahs.length,
+                    verse_count: verses.length,
                     verses
                 };
             });
+
+            if (processedData.length !== 114 || totalAyahCount !== 6236) {
+                throw new Error(
+                    `Kur'an bütünlük kontrolü başarısız (${processedData.length} sure, ${totalAyahCount} ayet). Lütfen tekrar deneyin.`
+                );
+            }
 
             setDownloadProgress(92);
             setDownloadStep("Cihaza kaydediliyor...");
@@ -452,14 +553,15 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             }, 600);
         } catch (err) {
             if (!isMountedRef.current) return;
-            setDownloadError(
-                err instanceof Error && err.name === 'AbortError'
-                    ? "İndirme zaman aşımına uğradı. Lütfen tekrar deneyin."
-                    : "İndirme başarısız oldu. İnternet bağlantınızı kontrol edin."
-            );
+            if (err instanceof Error && err.name === 'AbortError') {
+                setDownloadError("İndirme zaman aşımına uğradı. Lütfen tekrar deneyin.");
+            } else if (err instanceof Error && err.message && !err.message.includes('Failed to fetch')) {
+                setDownloadError(err.message);
+            } else {
+                setDownloadError("İndirme başarısız oldu. İnternet bağlantınızı kontrol edin.");
+            }
             setIsDownloading(false);
         } finally {
-            clearTimeout(timeoutId);
             if (downloadAbortRef.current === controller) {
                 downloadAbortRef.current = null;
             }
@@ -1079,89 +1181,80 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 </AnimatePresence>
 
                 {/* Tafsir / Meal Bottom Sheet */}
-                <AnimatePresence>
+                <PortalSheet
+                    isOpen={Boolean(tafsirVerse)}
+                    onClose={() => setTafsirVerse(null)}
+                    maxWidthClass="max-w-[480px] sm:max-w-[600px]"
+                    heightClass="h-[min(84dvh,calc(var(--vvh,100dvh)-16px))]"
+                    sheetClassName={`px-5 pt-3 pb-4 border-t arch-soft-shadow ${modeStyles.sheetBg}`}
+                    ariaLabel="Tefsir ve Meal"
+                >
                     {tafsirVerse && (
-                        <motion.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            transition={{ duration: 0.16 }}
-                            className="fixed inset-0 z-[200] flex items-end justify-center bg-black/50 backdrop-blur-sm"
-                            style={{
-                                paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                                paddingBottom: 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-                            }}
-                            onClick={() => setTafsirVerse(null)}
-                        >
-                            <motion.div
-                                initial={{ y: '100%' }}
-                                animate={{ y: 0 }}
-                                exit={{ y: '100%' }}
-                                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                                className={`w-full max-w-[430px] h-[82vh] max-h-full rounded-t-[16px] px-5 pt-3 pb-4 flex flex-col border-t arch-soft-shadow overflow-hidden ${modeStyles.sheetBg}`}
-                                onClick={e => e.stopPropagation()}
-                            >
-                                <div className="w-10 h-1 bg-slate-400/50 rounded-full mx-auto mb-3 shrink-0" />
+                        <>
+                            <div className="w-10 h-1 bg-slate-400/50 rounded-full mx-auto mb-3 shrink-0" />
 
-                                <div className="flex justify-between items-start mb-4 shrink-0">
-                                    <div>
-                                        <h3 className={`font-display text-xl font-medium ${modeStyles.title}`}>
-                                            Tefsir ve Meal
-                                        </h3>
-                                        <p className={`text-xs mt-0.5 ${modeStyles.muted}`}>
-                                            {selectedSurahData?.name} Suresi · {tafsirVerse.verse_number}. Ayet
+                            <div className="flex justify-between items-start mb-4 shrink-0 gap-2">
+                                <div className="min-w-0">
+                                    <h3 className={`font-display text-xl font-medium ${modeStyles.title}`}>
+                                        Tefsir ve Meal
+                                    </h3>
+                                    <p className={`text-xs mt-0.5 truncate ${modeStyles.muted}`}>
+                                        {selectedSurahData?.name} Suresi · {tafsirVerse.verse_number}. Ayet
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setTafsirVerse(null)}
+                                    aria-label="Kapat"
+                                    className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center border shrink-0 ${modeStyles.sheetInset} ${modeStyles.title}`}
+                                >
+                                    <AppIcon icon={X} sizeName="md" />
+                                </button>
+                            </div>
+
+                            {/* Segmented Source Switcher */}
+                            <div className={`p-1 rounded-[8px] border flex gap-1 mb-4 shrink-0 ${modeStyles.toolbarTrack}`}>
+                                <button
+                                    type="button"
+                                    onClick={() => setTafsirSource('elmalili')}
+                                    className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
+                                        tafsirSource === 'elmalili'
+                                            ? modeStyles.toolbarActive
+                                            : modeStyles.toolbarInactive
+                                    }`}
+                                >
+                                    Elmalılı Hamdi Yazır
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setTafsirSource('diyanet')}
+                                    className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
+                                        tafsirSource === 'diyanet'
+                                            ? modeStyles.toolbarActive
+                                            : modeStyles.toolbarInactive
+                                    }`}
+                                >
+                                    Diyanet İşleri
+                                </button>
+                            </div>
+
+                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-6">
+                                {tafsirLoading ? (
+                                    <div className={`flex flex-col items-center justify-center py-16 ${modeStyles.muted}`}>
+                                        <AppIcon icon={Loader2} className="animate-spin mb-2.5 text-emerald-600" sizeName="lg" />
+                                        <p className="text-xs font-medium">Kaynak yükleniyor</p>
+                                    </div>
+                                ) : (
+                                    <div className={`p-5 rounded-[10px] border ${modeStyles.sheetInset}`}>
+                                        <p className={`whitespace-pre-wrap leading-[1.85] text-[15px] ${modeStyles.meal}`}>
+                                            {tafsirContent}
                                         </p>
                                     </div>
-                                    <button
-                                        onClick={() => setTafsirVerse(null)}
-                                        className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center border ${modeStyles.sheetInset} ${modeStyles.title}`}
-                                    >
-                                        <AppIcon icon={X} sizeName="md" />
-                                    </button>
-                                </div>
-
-                                {/* Segmented Source Switcher */}
-                                <div className={`p-1 rounded-[8px] border flex gap-1 mb-4 shrink-0 ${modeStyles.toolbarTrack}`}>
-                                    <button
-                                        onClick={() => setTafsirSource('elmalili')}
-                                        className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
-                                            tafsirSource === 'elmalili'
-                                                ? modeStyles.toolbarActive
-                                                : modeStyles.toolbarInactive
-                                        }`}
-                                    >
-                                        Elmalılı Hamdi Yazır
-                                    </button>
-                                    <button
-                                        onClick={() => setTafsirSource('diyanet')}
-                                        className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
-                                            tafsirSource === 'diyanet'
-                                                ? modeStyles.toolbarActive
-                                                : modeStyles.toolbarInactive
-                                        }`}
-                                    >
-                                        Diyanet İşleri
-                                    </button>
-                                </div>
-
-                                <div className="flex-1 overflow-y-auto no-scrollbar pb-6">
-                                    {tafsirLoading ? (
-                                        <div className={`flex flex-col items-center justify-center py-16 ${modeStyles.muted}`}>
-                                            <AppIcon icon={Loader2} className="animate-spin mb-2.5 text-emerald-600" sizeName="lg" />
-                                            <p className="text-xs font-medium">Kaynak yükleniyor</p>
-                                        </div>
-                                    ) : (
-                                        <div className={`p-5 rounded-[10px] border ${modeStyles.sheetInset}`}>
-                                            <p className={`whitespace-pre-wrap leading-[1.85] text-[15px] ${modeStyles.meal}`}>
-                                                {tafsirContent}
-                                            </p>
-                                        </div>
-                                    )}
-                                </div>
-                            </motion.div>
-                        </motion.div>
+                                )}
+                            </div>
+                        </>
                     )}
-                </AnimatePresence>
+                </PortalSheet>
             </div>
         );
     }
@@ -1396,14 +1489,14 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 </div>
 
                 {/* Editorial Surah Index */}
-                <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 arch-soft-shadow rounded-[10px] divide-y divide-slate-200/70 dark:divide-slate-800 overflow-hidden">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                     {filteredSurahList.map((surah) => (
                         <button
                             key={surah.id}
                             onClick={() => setSelectedSurahId(surah.id)}
-                            className="w-full flex items-center justify-between px-4 min-h-[60px] hover:bg-warm-100/70 dark:hover:bg-slate-800/60 active:bg-warm-100 dark:active:bg-slate-800 transition-colors text-left"
+                            className="w-full flex items-center justify-between px-4 min-h-[60px] limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 arch-soft-shadow rounded-[10px] hover:bg-warm-100/70 dark:hover:bg-slate-800/60 active:bg-warm-100 dark:active:bg-slate-800 transition-colors text-left"
                         >
-                            <div className="flex items-center gap-4 min-w-0">
+                            <div className="flex items-center gap-3.5 min-w-0">
                                 <span className="w-7 text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                                     {String(surah.id).padStart(3, '0')}
                                 </span>
@@ -1424,7 +1517,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     ))}
 
                     {filteredSurahList.length === 0 && (
-                        <div className="text-center py-12 text-slate-500 text-sm">
+                        <div className="md:col-span-2 text-center py-12 text-slate-500 text-sm limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 rounded-[10px]">
                             Aramanızla eşleşen sure bulunamadı.
                         </div>
                     )}
@@ -1432,212 +1525,191 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             </div>
 
             {/* Hatim Goal & Position Settings Bottom Sheet */}
-            <AnimatePresence>
-                {showHatimSheet && (
-                    <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.16 }}
-                        className="fixed inset-x-0 z-[220] flex items-end justify-center bg-black/50 backdrop-blur-sm"
-                        style={{
-                            top: 'var(--vv-offset-top, 0px)',
-                            height: 'var(--vvh, 100dvh)',
-                            paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                            paddingBottom: isKeyboardOpen
-                                ? '0px'
-                                : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-                        }}
-                        onClick={() => setShowHatimSheet(false)}
-                    >
-                        <motion.form
-                            initial={{ y: '100%' }}
-                            animate={{ y: 0 }}
-                            exit={{ y: '100%' }}
-                            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                            onSubmit={handleSaveHatimGoal}
-                            onClick={(e) => e.stopPropagation()}
-                            className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[430px] max-h-full rounded-t-[16px] flex flex-col border-t border-limestone-200/10 arch-soft-shadow overflow-hidden"
-                        >
-                            <div className="px-5 pt-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
-                                <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
-                                <div className="flex items-center justify-between gap-2">
-                                    <div className="min-w-0">
-                                        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 leading-tight">
-                                            Hatmi İlerleme Hedefi
-                                        </h3>
-                                        <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
-                                            Günlük cüz veya sayfa hedefinizi belirleyin
-                                        </span>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowHatimSheet(false)}
-                                        aria-label="Kapat"
-                                        className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0"
-                                    >
-                                        <AppIcon icon={X} sizeName="md" />
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
-                                {/* Goal Unit Segmented Toggle */}
-                                <div className="bg-warm-200 dark:bg-slate-800 p-1 rounded-[10px] grid grid-cols-2 gap-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setGoalUnitDraft('page');
-                                            if (Number(goalAmountDraft) <= 3 && goalUnitDraft === 'juz') {
-                                                setGoalAmountDraft(String(Math.max(1, Math.round(Number(goalAmountDraft) * PAGES_PER_JUZ))));
-                                            }
-                                        }}
-                                        className={`min-h-[40px] rounded-[8px] text-xs font-semibold transition-colors ${
-                                            goalUnitDraft === 'page'
-                                                ? 'bg-warm-50 dark:bg-slate-900 text-slate-900 dark:text-slate-50 shadow-sm'
-                                                : 'text-slate-600 dark:text-slate-400'
-                                        }`}
-                                    >
-                                        Sayfa Hedefi
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setGoalUnitDraft('juz');
-                                            if (Number(goalAmountDraft) > 5 && goalUnitDraft === 'page') {
-                                                setGoalAmountDraft('1');
-                                            }
-                                        }}
-                                        className={`min-h-[40px] rounded-[8px] text-xs font-semibold transition-colors ${
-                                            goalUnitDraft === 'juz'
-                                                ? 'bg-warm-50 dark:bg-slate-900 text-slate-900 dark:text-slate-50 shadow-sm'
-                                                : 'text-slate-600 dark:text-slate-400'
-                                        }`}
-                                    >
-                                        Cüz Hedefi
-                                    </button>
-                                </div>
-
-                                {/* Presets */}
-                                <div className="space-y-2">
-                                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
-                                        {goalUnitDraft === 'juz' ? 'Günlük Cüz Seçimi' : 'Günlük Sayfa Seçimi'}
-                                    </span>
-                                    <div className="grid grid-cols-4 gap-2">
-                                        {(goalUnitDraft === 'juz' ? ['0.5', '1', '2', '3'] : ['2', '5', '10', '20']).map((val) => {
-                                            const active = goalAmountDraft === val;
-                                            return (
-                                                <button
-                                                    key={val}
-                                                    type="button"
-                                                    onClick={() => setGoalAmountDraft(val)}
-                                                    className={`min-h-[44px] rounded-[9px] text-xs font-semibold border transition-colors ${
-                                                        active
-                                                            ? 'bg-emerald-600 border-emerald-600 text-white'
-                                                            : 'bg-warm-200/70 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
-                                                    }`}
-                                                >
-                                                    {goalUnitDraft === 'juz'
-                                                        ? `${val === '0.5' ? '½' : val} Cüz`
-                                                        : `${val} Syf`}
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-
-                                {/* Custom Goal Amount */}
-                                <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
-                                        {goalUnitDraft === 'juz' ? 'Özel Cüz Miktarı (0.5 – 30)' : 'Özel Sayfa Hedefi (1 – 604)'}
-                                    </label>
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        enterKeyHint="next"
-                                        value={goalAmountDraft}
-                                        onFocus={(e) => {
-                                            const t = e.currentTarget;
-                                            setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
-                                        }}
-                                        onChange={(e) => setGoalAmountDraft(e.target.value)}
-                                        className="w-full px-3.5 min-h-[46px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 font-mono text-base focus:border-emerald-600"
-                                    />
-                                </div>
-
-                                {/* Current Page Adjuster */}
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                            Mevcut Hatim Konumu (0 – 604 Syf)
-                                        </label>
-                                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                                            {getCurrentJuzNumber(Number(currentPageDraft) || 0)}. Cüz
-                                        </span>
-                                    </div>
-                                    <input
-                                        type="text"
-                                        inputMode="numeric"
-                                        enterKeyHint="done"
-                                        value={currentPageDraft}
-                                        onFocus={(e) => {
-                                            const t = e.currentTarget;
-                                            setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
-                                        }}
-                                        onChange={(e) => setCurrentPageDraft(e.target.value.replace(/[^0-9]/g, ''))}
-                                        className="w-full px-3.5 min-h-[46px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 font-mono text-base focus:border-emerald-600"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 shrink-0 bg-warm-50/95 dark:bg-slate-900/95">
-                                <button
-                                    type="submit"
-                                    className="w-full min-h-[48px] rounded-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
-                                >
-                                    <AppIcon icon={Check} size={17} />
-                                    <span>Hedefi Kaydet</span>
-                                </button>
-                            </div>
-                        </motion.form>
-                    </motion.div>
-                )}
-            </AnimatePresence>
-
-            {/* Clean Confirmation Sheet (replaces window.confirm) */}
-            {showResetConfirm && (
-                <div
-                    className="fixed inset-0 z-[220] flex items-center justify-center px-5 bg-black/50 backdrop-blur-sm"
-                    style={{
-                        paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-                        paddingBottom: 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
-                    }}
-                    onClick={() => setShowResetConfirm(false)}
+            <PortalSheet
+                isOpen={showHatimSheet}
+                onClose={() => setShowHatimSheet(false)}
+                maxWidthClass="max-w-[480px] sm:max-w-[560px]"
+                heightClass="max-h-[min(88dvh,calc(var(--vvh,100dvh)-16px))]"
+                ariaLabel="Hatmi İlerleme Hedefi"
+            >
+                <form
+                    onSubmit={handleSaveHatimGoal}
+                    className="flex flex-col flex-1 min-h-0 overflow-hidden"
                 >
-                    <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 w-full max-w-[320px] rounded-[12px] p-6 border border-limestone-200/10 arch-soft-shadow" onClick={e => e.stopPropagation()}>
-                        <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
-                            Veriyi Sıfırla
-                        </h3>
-                        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
-                            İndirilen Kur&apos;an verileri silinecektir. Yeniden okumak için paketi tekrar indirmeniz gerekir.
-                        </p>
-                        <div className="flex gap-2.5">
+                    <div className="px-5 pt-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+                        <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 leading-tight">
+                                    Hatmi İlerleme Hedefi
+                                </h3>
+                                <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
+                                    Günlük cüz veya sayfa hedefinizi belirleyin
+                                </span>
+                            </div>
                             <button
-                                onClick={() => setShowResetConfirm(false)}
-                                className="flex-1 min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium"
+                                type="button"
+                                onClick={() => setShowHatimSheet(false)}
+                                aria-label="Kapat"
+                                className="min-w-[44px] min-h-[44px] bg-warm-100 dark:bg-slate-800 rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0"
                             >
-                                Vazgeç
-                            </button>
-                            <button
-                                onClick={confirmResetData}
-                                className="flex-1 min-h-[44px] rounded-[8px] bg-rose-600 text-white text-sm font-medium"
-                            >
-                                Sil
+                                <AppIcon icon={X} sizeName="md" />
                             </button>
                         </div>
                     </div>
+
+                    <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
+                        {/* Goal Unit Segmented Toggle */}
+                        <div className="bg-warm-200 dark:bg-slate-800 p-1 rounded-[10px] grid grid-cols-2 gap-1">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setGoalUnitDraft('page');
+                                    if (Number(goalAmountDraft) <= 3 && goalUnitDraft === 'juz') {
+                                        setGoalAmountDraft(String(Math.max(1, Math.round(Number(goalAmountDraft) * PAGES_PER_JUZ))));
+                                    }
+                                }}
+                                className={`min-h-[40px] rounded-[8px] text-xs font-semibold transition-colors ${
+                                    goalUnitDraft === 'page'
+                                        ? 'bg-warm-50 dark:bg-slate-900 text-slate-900 dark:text-slate-50 shadow-sm'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                            >
+                                Sayfa Hedefi
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setGoalUnitDraft('juz');
+                                    if (Number(goalAmountDraft) > 5 && goalUnitDraft === 'page') {
+                                        setGoalAmountDraft('1');
+                                    }
+                                }}
+                                className={`min-h-[40px] rounded-[8px] text-xs font-semibold transition-colors ${
+                                    goalUnitDraft === 'juz'
+                                        ? 'bg-warm-50 dark:bg-slate-900 text-slate-900 dark:text-slate-50 shadow-sm'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                            >
+                                Cüz Hedefi
+                            </button>
+                        </div>
+
+                        {/* Presets */}
+                        <div className="space-y-2">
+                            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                                {goalUnitDraft === 'juz' ? 'Günlük Cüz Seçimi' : 'Günlük Sayfa Seçimi'}
+                            </span>
+                            <div className="grid grid-cols-4 gap-2">
+                                {(goalUnitDraft === 'juz' ? ['0.5', '1', '2', '3'] : ['2', '5', '10', '20']).map((val) => {
+                                    const active = goalAmountDraft === val;
+                                    return (
+                                        <button
+                                            key={val}
+                                            type="button"
+                                            onClick={() => setGoalAmountDraft(val)}
+                                            className={`min-h-[44px] rounded-[9px] text-xs font-semibold border transition-colors ${
+                                                active
+                                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                                    : 'bg-warm-200/70 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                                            }`}
+                                        >
+                                            {goalUnitDraft === 'juz'
+                                                ? `${val === '0.5' ? '½' : val} Cüz`
+                                                : `${val} Syf`}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        {/* Custom Goal Amount */}
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                                {goalUnitDraft === 'juz' ? 'Özel Cüz Miktarı (0.5 – 30)' : 'Özel Sayfa Hedefi (1 – 604)'}
+                            </label>
+                            <input
+                                type="text"
+                                inputMode="decimal"
+                                enterKeyHint="next"
+                                value={goalAmountDraft}
+                                onFocus={(e) => {
+                                    const t = e.currentTarget;
+                                    setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
+                                }}
+                                onChange={(e) => setGoalAmountDraft(e.target.value)}
+                                className="w-full px-3.5 min-h-[46px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 font-mono text-base focus:border-emerald-600"
+                            />
+                        </div>
+
+                        {/* Current Page Adjuster */}
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                    Mevcut Hatim Konumu (0 – 604 Syf)
+                                </label>
+                                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                                    {getCurrentJuzNumber(Number(currentPageDraft) || 0)}. Cüz
+                                </span>
+                            </div>
+                            <input
+                                type="text"
+                                inputMode="numeric"
+                                enterKeyHint="done"
+                                value={currentPageDraft}
+                                onFocus={(e) => {
+                                    const t = e.currentTarget;
+                                    setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
+                                }}
+                                onChange={(e) => setCurrentPageDraft(e.target.value.replace(/[^0-9]/g, ''))}
+                                className="w-full px-3.5 min-h-[46px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[10px] outline-none text-slate-900 dark:text-slate-100 font-mono text-base focus:border-emerald-600"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 shrink-0 bg-warm-50/95 dark:bg-slate-900/95">
+                        <button
+                            type="submit"
+                            className="w-full min-h-[48px] rounded-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
+                        >
+                            <AppIcon icon={Check} size={17} />
+                            <span>Hedefi Kaydet</span>
+                        </button>
+                    </div>
+                </form>
+            </PortalSheet>
+
+            {/* Clean Confirmation Sheet (replaces window.confirm) */}
+            <PortalDialog
+                isOpen={showResetConfirm}
+                onClose={() => setShowResetConfirm(false)}
+                maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-6 border border-limestone-200/10 arch-soft-shadow"
+                ariaLabel="Veriyi Sıfırla"
+            >
+                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-2">
+                    Veriyi Sıfırla
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
+                    İndirilen Kur&apos;an verileri silinecektir. Yeniden okumak için paketi tekrar indirmeniz gerekir.
+                </p>
+                <div className="flex gap-2.5">
+                    <button
+                        type="button"
+                        onClick={() => setShowResetConfirm(false)}
+                        className="flex-1 min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium"
+                    >
+                        Vazgeç
+                    </button>
+                    <button
+                        type="button"
+                        onClick={confirmResetData}
+                        className="flex-1 min-h-[44px] rounded-[8px] bg-rose-600 text-white text-sm font-medium"
+                    >
+                        Sil
+                    </button>
                 </div>
-            )}
+            </PortalDialog>
         </div>
     );
 };

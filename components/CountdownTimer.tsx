@@ -130,7 +130,7 @@ export const CountdownTimer = memo(({
     };
 
     return (
-        <section className="relative shrink-0 rounded-[10px] overflow-hidden border border-limestone-200/10 bg-slate-900 text-[#F5F1E8] min-h-[248px] flex flex-col justify-between arch-soft-shadow">
+        <section className="relative shrink-0 rounded-[10px] overflow-hidden border border-limestone-200/10 bg-slate-900 text-[#F5F1E8] min-h-[212px] sm:min-h-[252px] flex flex-col justify-between arch-soft-shadow">
             {/* City Mosque Backdrop Photography */}
             {!imgFailed ? (
                 <img
@@ -149,14 +149,14 @@ export const CountdownTimer = memo(({
             <div className="absolute inset-x-0 bottom-0 h-20 z-0 bg-gradient-to-t from-[#171916]/35 to-transparent pointer-events-none" />
 
             {/* Top Location, Refresh & Phase Row */}
-            <div className="relative z-10 flex items-center justify-between gap-2 px-3 pt-3">
+            <div className="relative z-10 flex items-center justify-between gap-2 px-3 sm:px-4 pt-3">
                 <div className="flex items-center gap-1.5 min-w-0">
                     <button
                         onClick={onLocationClick}
                         className="min-h-[44px] px-3 py-1.5 rounded-[8px] arch-glass-pill hover:bg-[#171916]/75 flex items-center gap-2 text-[#ECE7DC] active:scale-[0.98] transition-all min-w-0"
                     >
                         <MapPin size={14} className="text-[#CEB57E] shrink-0" />
-                        <span className="text-xs font-medium truncate max-w-[165px]">{locationName}</span>
+                        <span className="text-xs font-medium truncate max-w-[42vw] sm:max-w-[280px] md:max-w-[360px]">{locationName}</span>
                         <ChevronDown size={14} className="opacity-85 shrink-0" />
                     </button>
 
@@ -178,12 +178,12 @@ export const CountdownTimer = memo(({
             </div>
 
             {/* Bottom Focal Anchor: 12px Blur + Subtle Noise Glassmorphism Readout Layer */}
-            <div className="relative z-10 mx-2.5 mb-2.5 mt-20 px-3.5 py-2.5 rounded-[7px] arch-glass-panel flex items-end justify-between gap-3">
+            <div className="relative z-10 mx-2.5 sm:mx-3.5 mb-2.5 sm:mb-3.5 mt-14 sm:mt-20 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-[7px] arch-glass-panel flex items-end justify-between gap-3">
                 <div className="min-w-0">
                     <p className="text-[11px] text-[#E2DBD0] font-medium mb-0.5 truncate">
                         Sıradaki vakit{nextPrayerTime ? ` · ${nextPrayerTime}` : ''} · {activeMosque.name}
                     </p>
-                    <h2 className="font-display text-2xl sm:text-[28px] font-medium text-[#FAF8F4] tracking-tight leading-none">
+                    <h2 className="font-display text-[clamp(1.375rem,5.5vw,1.75rem)] font-medium text-[#FAF8F4] tracking-tight leading-none truncate">
                         {nextPrayerName || '—'}
                     </h2>
                 </div>
@@ -192,9 +192,9 @@ export const CountdownTimer = memo(({
                     <p className="text-[11px] text-[#E2DBD0] font-medium mb-0.5">
                         Kalan süre
                     </p>
-                    <div className="font-mono text-2xl sm:text-[28px] font-semibold tracking-tight tabular-nums leading-none text-[#FAF8F4]">
+                    <div className="font-mono text-[clamp(1.375rem,5.5vw,1.75rem)] font-semibold tracking-tight tabular-nums leading-none text-[#FAF8F4]">
                         {timeLeft.h}:{timeLeft.m}
-                        <span className="text-base font-medium text-[#CEB57E] ml-0.5">:{timeLeft.s}</span>
+                        <span className="text-sm sm:text-base font-medium text-[#CEB57E] ml-0.5">:{timeLeft.s}</span>
                     </div>
                 </div>
             </div>

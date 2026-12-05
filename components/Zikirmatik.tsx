@@ -4,6 +4,7 @@ import {
     Settings, X, RefreshCcw, Check, PenLine, Layers, Trash2, Plus, ChevronLeft, Sliders, AppIcon
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
+import { PortalSheet } from './PortalOverlay';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import { recordZikirIncrement } from '../services/statsService';
 import compassStoneDialImg from '../src/assets/images/compass_stone_dial_1795957682173.jpg';
@@ -443,172 +444,158 @@ export const Zikirmatik: React.FC<ZikirmatikProps> = ({ onBack }) => {
       </div>
 
       {/* Settings Bottom Sheet */}
-      <AnimatePresence>
-        {showSettings && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="fixed inset-x-0 z-[200] flex items-end justify-center bg-black/50 backdrop-blur-sm"
-            style={{
-              top: 'var(--vv-offset-top, 0px)',
-              height: 'var(--vvh, 100dvh)',
-              paddingTop: 'calc(max(var(--sat, 0px), 12px))',
-              paddingBottom: isKeyboardOpen ? '0px' : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
-            }}
-            onClick={() => setShowSettings(false)}
-          >
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface w-full max-w-[430px] rounded-t-[16px] max-h-full flex flex-col border-t border-limestone-200/10 dark:border-slate-800 arch-soft-shadow overflow-hidden"
-              onClick={e => e.stopPropagation()}
+      <PortalSheet
+        isOpen={showSettings}
+        onClose={() => setShowSettings(false)}
+        maxWidthClass="max-w-[480px] sm:max-w-[560px]"
+        heightClass="max-h-[min(88dvh,calc(var(--vvh,100dvh)-16px))]"
+        ariaLabel="Zikir Ayarları"
+      >
+        {/* Sticky Sheet Header */}
+        <div className="px-5 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+          <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+          <div className="flex justify-between items-center">
+            <div className="flex items-center gap-2 min-w-0">
+              <AppIcon icon={Settings} sizeName="sm" className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
+                Zikir Ayarları
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSettings(false)}
+              aria-label="Kapat"
+              className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0"
             >
-              {/* Sticky Sheet Header */}
-              <div className="px-5 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
-                <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
-                <div className="flex justify-between items-center">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <AppIcon icon={Settings} sizeName="sm" className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
-                      Zikir Ayarları
-                    </h3>
-                  </div>
+              <AppIcon icon={X} sizeName="sm" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Sheet Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
+          <div className="pb-4 border-b border-slate-200/80 dark:border-slate-800">
+            <div className="flex justify-between items-center mb-2.5 gap-2">
+              <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Sıralı Tesbihat Adımları
+              </label>
+              <button
+                type="button"
+                onClick={resetToDefaultTesbihat}
+                className="min-h-[36px] px-2 text-xs text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <AppIcon icon={RefreshCcw} sizeName="xs" /> Varsayılan
+              </button>
+            </div>
+
+            <div className="space-y-2 mb-2.5">
+              {tesbihatSequence.map((step, idx) => (
+                <div key={idx} className="flex gap-2 items-center">
+                  <input
+                    type="text"
+                    enterKeyHint="done"
+                    value={step.name}
+                    onChange={(e) => updateTesbihatStep(idx, 'name', e.target.value)}
+                    onFocus={(e) => {
+                      const el = e.currentTarget;
+                      setTimeout(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
+                    }}
+                    className="flex-1 min-w-0 min-h-[42px] bg-warm-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[8px] px-3 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none"
+                  />
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    enterKeyHint="done"
+                    value={step.target}
+                    onChange={(e) => updateTesbihatStep(idx, 'target', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                    onFocus={(e) => {
+                      const el = e.currentTarget;
+                      setTimeout(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
+                    }}
+                    className="w-16 min-h-[42px] bg-warm-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[8px] px-2 text-xs font-mono font-medium text-center text-slate-900 dark:text-slate-100 outline-none shrink-0"
+                  />
                   <button
-                    onClick={() => setShowSettings(false)}
-                    aria-label="Kapat"
-                    className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0"
+                    type="button"
+                    onClick={() => removeTesbihatStep(idx)}
+                    disabled={tesbihatSequence.length <= 1}
+                    aria-label="Adımı sil"
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center text-rose-600 bg-rose-50 dark:bg-rose-950/30 rounded-[8px] disabled:opacity-35 disabled:cursor-not-allowed transition-opacity shrink-0"
                   >
-                    <AppIcon icon={X} sizeName="sm" />
+                    <AppIcon icon={Trash2} sizeName="sm" />
                   </button>
                 </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={addTesbihatStep}
+              className="w-full min-h-[42px] border border-dashed border-slate-300 dark:border-slate-700 rounded-[8px] text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:border-emerald-600 hover:text-emerald-700 transition-colors"
+            >
+              <AppIcon icon={Plus} sizeName="xs" /> Adım Ekle
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5 block">
+                Özel Zikir Başlığı
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  enterKeyHint="done"
+                  value={zikirName}
+                  disabled={isTesbihatMode}
+                  onChange={(e) => { setZikirName(e.target.value); setIsTesbihatMode(false); }}
+                  onFocus={(e) => {
+                    const el = e.currentTarget;
+                    setTimeout(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
+                  }}
+                  className="w-full min-h-[44px] bg-warm-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[8px] px-3.5 pr-10 text-sm font-medium text-slate-900 dark:text-slate-100 disabled:opacity-50 outline-none"
+                  placeholder="Zikir ismi..."
+                />
+                <AppIcon icon={PenLine} sizeName="sm" className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               </div>
+            </div>
 
-              {/* Scrollable Sheet Body */}
-              <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
-                <div className="pb-4 border-b border-slate-200/80 dark:border-slate-800">
-                  <div className="flex justify-between items-center mb-2.5 gap-2">
-                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Sıralı Tesbihat Adımları
-                    </label>
-                    <button
-                      onClick={resetToDefaultTesbihat}
-                      className="min-h-[36px] px-2 text-xs text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-                    >
-                      <AppIcon icon={RefreshCcw} sizeName="xs" /> Varsayılan
-                    </button>
-                  </div>
-
-                  <div className="space-y-2 mb-2.5">
-                    {tesbihatSequence.map((step, idx) => (
-                      <div key={idx} className="flex gap-2 items-center">
-                        <input
-                          type="text"
-                          enterKeyHint="done"
-                          value={step.name}
-                          onChange={(e) => updateTesbihatStep(idx, 'name', e.target.value)}
-                          onFocus={(e) => {
-                            const el = e.currentTarget;
-                            setTimeout(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
-                          }}
-                          className="flex-1 min-w-0 min-h-[42px] bg-warm-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[8px] px-3 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none"
-                        />
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          enterKeyHint="done"
-                          value={step.target}
-                          onChange={(e) => updateTesbihatStep(idx, 'target', Math.max(1, parseInt(e.target.value, 10) || 1))}
-                          onFocus={(e) => {
-                            const el = e.currentTarget;
-                            setTimeout(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
-                          }}
-                          className="w-16 min-h-[42px] bg-warm-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[8px] px-2 text-xs font-mono font-medium text-center text-slate-900 dark:text-slate-100 outline-none shrink-0"
-                        />
-                        <button
-                          onClick={() => removeTesbihatStep(idx)}
-                          disabled={tesbihatSequence.length <= 1}
-                          aria-label="Adımı sil"
-                          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-rose-600 bg-rose-50 dark:bg-rose-950/30 rounded-[8px] disabled:opacity-35 disabled:cursor-not-allowed transition-opacity shrink-0"
-                        >
-                          <AppIcon icon={Trash2} sizeName="sm" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
+            <div>
+              <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5 block">
+                Hedef Sayı
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {[33, 99, 500, 0].map((t) => (
                   <button
-                    onClick={addTesbihatStep}
-                    className="w-full min-h-[42px] border border-dashed border-slate-300 dark:border-slate-700 rounded-[8px] text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:border-emerald-600 hover:text-emerald-700 transition-colors"
+                    key={t}
+                    type="button"
+                    onClick={() => handleTargetChange(t)}
+                    className={`min-h-[44px] rounded-[8px] text-xs font-mono font-medium border transition-colors ${
+                      target === t
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-warm-200/70 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
                   >
-                    <AppIcon icon={Plus} sizeName="xs" /> Adım Ekle
+                    {t === 0 ? '∞' : t}
                   </button>
-                </div>
-
-                <div className="space-y-3">
-                  <div>
-                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5 block">
-                      Özel Zikir Başlığı
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        enterKeyHint="done"
-                        value={zikirName}
-                        disabled={isTesbihatMode}
-                        onChange={(e) => { setZikirName(e.target.value); setIsTesbihatMode(false); }}
-                        onFocus={(e) => {
-                          const el = e.currentTarget;
-                          setTimeout(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 180);
-                        }}
-                        className="w-full min-h-[44px] bg-warm-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-[8px] px-3.5 pr-10 text-sm font-medium text-slate-900 dark:text-slate-100 disabled:opacity-50 outline-none"
-                        placeholder="Zikir ismi..."
-                      />
-                      <AppIcon icon={PenLine} sizeName="sm" className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5 block">
-                      Hedef Sayı
-                    </label>
-                    <div className="grid grid-cols-4 gap-2">
-                      {[33, 99, 500, 0].map((t) => (
-                        <button
-                          key={t}
-                          onClick={() => handleTargetChange(t)}
-                          className={`min-h-[44px] rounded-[8px] text-xs font-mono font-medium border transition-colors ${
-                            target === t
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-warm-200/70 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          {t === 0 ? '∞' : t}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                ))}
               </div>
+            </div>
+          </div>
+        </div>
 
-              {/* Pinned Bottom Action */}
-              {!isKeyboardOpen && (
-                <div className="shrink-0 px-5 pt-3 pb-3 border-t border-slate-200/80 dark:border-slate-800 bg-warm-50/95 dark:bg-slate-900/95">
-                  <button
-                    onClick={resetCount}
-                    className="w-full min-h-[46px] rounded-[8px] bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-medium text-sm flex items-center justify-center gap-2 border border-rose-200 dark:border-rose-900/40 active:scale-[0.99] transition-all"
-                  >
-                    <AppIcon icon={RefreshCcw} sizeName="sm" /> Sayacı Sıfırla
-                  </button>
-                </div>
-              )}
-            </motion.div>
-          </motion.div>
+        {/* Pinned Bottom Action */}
+        {!isKeyboardOpen && (
+          <div className="shrink-0 px-5 pt-3 pb-3 border-t border-slate-200/80 dark:border-slate-800 bg-warm-50/95 dark:bg-slate-900/95">
+            <button
+              type="button"
+              onClick={resetCount}
+              className="w-full min-h-[46px] rounded-[8px] bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-medium text-sm flex items-center justify-center gap-2 border border-rose-200 dark:border-rose-900/40 active:scale-[0.99] transition-all"
+            >
+              <AppIcon icon={RefreshCcw} sizeName="sm" /> Sayacı Sıfırla
+            </button>
+          </div>
         )}
-      </AnimatePresence>
+      </PortalSheet>
     </div>
   );
 };
