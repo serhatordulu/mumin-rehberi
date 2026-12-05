@@ -130,73 +130,135 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         return ts;
     };
 
+    const activeFetchAbortRef = useRef<AbortController | null>(null);
+
+    const fetchWithTimeout = async (url: string, timeoutMs: number, parentSignal: AbortSignal) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const onParentAbort = () => controller.abort();
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+        try {
+            return await fetch(url, { signal: controller.signal });
+        } finally {
+            clearTimeout(timer);
+            parentSignal.removeEventListener('abort', onParentAbort);
+        }
+    };
+
     const fetchGoldPrice = async () => {
         if (!isMountedRef.current) return;
+        activeFetchAbortRef.current?.abort();
+        const lifecycleController = new AbortController();
+        activeFetchAbortRef.current = lifecycleController;
         setLoadingGold(true);
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+        const applyLivePrice = (price: number, ts = Date.now()) => {
+            const rounded = Math.round(price * 100) / 100;
+            const savedTs = persistGoldPrice(rounded, ts);
+            if (isMountedRef.current) {
+                setGoldPrice(rounded);
+                setPriceTimestamp(savedTs);
+                setPriceSource('live');
+            }
+        };
 
         try {
             if (isApiEndpointAvailable()) {
-                const serverRes = await fetch(buildApiUrl('/api/market/gold'), {
-                    signal: controller.signal
-                });
-                if (serverRes.ok) {
-                    const payload = await serverRes.json();
-                    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-                        const parsedPrice = typeof payload.price === 'number'
-                            ? payload.price
-                            : parsePrice(payload.price);
-                        if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
-                            const ts = persistGoldPrice(parsedPrice);
-                            if (isMountedRef.current) {
-                                setGoldPrice(parsedPrice);
-                                setPriceTimestamp(ts);
-                                setPriceSource('live');
+                try {
+                    const serverRes = await fetchWithTimeout(
+                        buildApiUrl('/api/market/gold'),
+                        6500,
+                        lifecycleController.signal
+                    );
+                    if (serverRes.ok) {
+                        const payload = await serverRes.json();
+                        if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+                            const parsedPrice = typeof payload.price === 'number'
+                                ? payload.price
+                                : parsePrice(payload.price);
+                            if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
+                                const updatedAt =
+                                    typeof payload.updatedAt === 'number' && Number.isFinite(payload.updatedAt)
+                                        ? payload.updatedAt
+                                        : Date.now();
+                                applyLivePrice(parsedPrice, updatedAt);
+                                return;
                             }
+                        }
+                    }
+                } catch {
+                    if (lifecycleController.signal.aborted) return;
+                }
+            }
+
+            for (const url of [
+                'https://finans.truncgil.com/v4/today.json',
+                'https://finans.truncgil.com/today.json',
+            ]) {
+                if (lifecycleController.signal.aborted) return;
+                try {
+                    const response = await fetchWithTimeout(url, 5000, lifecycleController.signal);
+                    if (response.ok) {
+                        const data = await response.json();
+                        if (data && typeof data === 'object' && !Array.isArray(data)) {
+                            const gold =
+                                data["GRA"] ||
+                                data["gram-altin"] ||
+                                data["Gram Altın"] ||
+                                data["altin-gram"] ||
+                                data["HAS"] ||
+                                data["gram-has-altin"];
+                            if (gold && typeof gold === 'object') {
+                                const price = gold.Selling ?? gold.Satış ?? gold.satis ?? gold.Buying ?? gold.Alış;
+                                const parsedPrice = parsePrice(price);
+                                if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
+                                    applyLivePrice(parsedPrice);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    if (lifecycleController.signal.aborted) return;
+                }
+            }
+
+            try {
+                const spotRes = await fetchWithTimeout(
+                    'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/xau.json',
+                    5000,
+                    lifecycleController.signal
+                );
+                if (spotRes.ok) {
+                    const spotData = await spotRes.json();
+                    const xauTry = Number(spotData?.xau?.try);
+                    if (Number.isFinite(xauTry) && xauTry > 0) {
+                        const gramTry = xauTry / 31.1034768;
+                        if (Number.isFinite(gramTry) && gramTry >= 100 && gramTry <= 1000000) {
+                            applyLivePrice(gramTry);
                             return;
                         }
                     }
                 }
+            } catch {
+                if (lifecycleController.signal.aborted) return;
             }
 
-            const response = await fetch('https://finans.truncgil.com/today.json', {
-                signal: controller.signal
-            });
-
-            if (response.ok) {
-                const data = await response.json();
-                if (data && typeof data === 'object' && !Array.isArray(data)) {
-                    const gold = data["Gram Altın"] || data["GRA"] || data["gram-altin"] || data["altin-gram"];
-                    if (gold && typeof gold === 'object') {
-                        const price = gold.Satış || gold.Selling || gold.satis;
-                        const parsedPrice = parsePrice(price);
-                        if (Number.isFinite(parsedPrice) && parsedPrice >= 100 && parsedPrice <= 1000000) {
-                            const ts = persistGoldPrice(parsedPrice);
-                            if (isMountedRef.current) {
-                                setGoldPrice(parsedPrice);
-                                setPriceTimestamp(ts);
-                                setPriceSource('live');
-                            }
-                            return;
-                        }
-                    }
-                }
-            }
             throw new Error("Canlı altın kuru alınamadı");
         } catch {
+            if (!isMountedRef.current || lifecycleController.signal.aborted) return;
             const cached = readCachedGoldPrice();
-            if (isMountedRef.current) {
-                if (cached.price >= 100 && cached.price <= 1000000) {
-                    setGoldPrice(cached.price);
-                    setPriceTimestamp(cached.ts);
-                    setPriceSource('cached');
-                } else {
-                    setPriceSource('error');
-                }
+            if (cached.price >= 100 && cached.price <= 1000000) {
+                setGoldPrice(cached.price);
+                setPriceTimestamp(cached.ts);
+                setPriceSource('cached');
+            } else {
+                setPriceSource('error');
             }
         } finally {
-            clearTimeout(timeoutId);
+            if (activeFetchAbortRef.current === lifecycleController) {
+                activeFetchAbortRef.current = null;
+            }
             if (isMountedRef.current) {
                 setLoadingGold(false);
             }
@@ -208,6 +270,7 @@ export const ZakatCalculator: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         fetchGoldPrice();
         return () => {
             isMountedRef.current = false;
+            activeFetchAbortRef.current?.abort();
         };
     }, []);
 

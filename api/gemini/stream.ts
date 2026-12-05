@@ -1,12 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  DAILY_GEMINI_LIMIT,
   GEMINI_MODEL,
   MAX_QUESTION_LENGTH,
+  STREAM_MAX_OUTPUT_TOKENS,
   ThinkingLevel,
   applySecurityAndCorsHeaders,
   buildConversationContents,
   buildSystemInstruction,
   checkRateLimit,
+  consumeDailyGeminiQuota,
   formatGeminiError,
   getAI,
   isRetryableGeminiError,
@@ -58,8 +61,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const ai = getAI();
   if (!ai) {
-    sendJson(res, 500, {
-      error: 'Sunucu yapay zeka anahtarı (GEMINI_API_KEY) yapılandırılmamış.',
+    console.warn('Gemini stream unavailable: GEMINI_API_KEY is missing.');
+    sendJson(res, 503, {
+      error: 'Servis şu anda kullanılamıyor.',
+    });
+    return;
+  }
+
+  if (!consumeDailyGeminiQuota()) {
+    console.warn('Gemini daily global limit reached:', DAILY_GEMINI_LIMIT);
+    sendJson(res, 429, {
+      error: 'Günlük toplam yapay zeka istek sınırına ulaşıldı. Lütfen yarın tekrar deneyin.',
     });
     return;
   }
@@ -67,8 +79,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   res.statusCode = 200;
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Content-Encoding', 'none');
   res.setHeader('X-Accel-Buffering', 'no');
   if (typeof (res as ServerResponse & { flushHeaders?: () => void }).flushHeaders === 'function') {
     (res as ServerResponse & { flushHeaders: () => void }).flushHeaders();
@@ -123,6 +133,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           contents: conversationContents,
           config: {
             systemInstruction,
+            maxOutputTokens: STREAM_MAX_OUTPUT_TOKENS,
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             abortSignal: clientController.signal,
           },
@@ -156,6 +167,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       contents: conversationContents,
       config: {
         systemInstruction,
+        maxOutputTokens: STREAM_MAX_OUTPUT_TOKENS,
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         abortSignal: streamAttemptController.signal,
       },

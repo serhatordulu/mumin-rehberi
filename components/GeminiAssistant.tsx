@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Share } from '@capacitor/share';
-import { askIslamicQuestionStream, AssistantChatMessage } from '../services/geminiService';
+import {
+  askIslamicQuestion,
+  askIslamicQuestionStream,
+  AssistantChatMessage,
+  GeminiServiceError,
+} from '../services/geminiService';
 import {
   Send, Loader2, MessageCircle, Trash2, ChevronLeft, User, Bot,
   RefreshCcw, Copy, Check, Share2, BookOpen, Clock, Coins, Hand, X, ChevronRight, AppIcon,
@@ -227,29 +232,63 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
         return [...prev, { role: 'model', text: '' }];
       });
 
-      const stream = askIslamicQuestionStream(trimmed, {
-        history: historySnapshot.slice(-6),
-        topic: effectiveTopic,
-        signal: controller.signal,
-      });
-
       let fullResponse = '';
-      for await (const chunk of stream) {
+      let streamFailedBeforeText = false;
+
+      try {
+        const stream = askIslamicQuestionStream(trimmed, {
+          history: historySnapshot.slice(-6),
+          topic: effectiveTopic,
+          signal: controller.signal,
+        });
+
+        for await (const chunk of stream) {
+          if (!isMountedRef.current || controller.signal.aborted) return;
+          fullResponse += chunk;
+          setMessages((prev) =>
+            prev.map((msg, idx) =>
+              idx === prev.length - 1 && msg.role === 'model'
+                ? { ...msg, text: fullResponse }
+                : msg
+            )
+          );
+        }
+      } catch (streamErr) {
         if (!isMountedRef.current || controller.signal.aborted) return;
-        fullResponse += chunk;
-        setMessages((prev) =>
-          prev.map((msg, idx) =>
-            idx === prev.length - 1 && msg.role === 'model'
-              ? { ...msg, text: fullResponse }
-              : msg
-          )
-        );
+        const canFallback =
+          !fullResponse.trim() &&
+          (streamErr instanceof GeminiServiceError
+            ? streamErr.fallbackEligible
+            : streamErr instanceof TypeError);
+        if (!canFallback) {
+          throw streamErr;
+        }
+        streamFailedBeforeText = true;
       }
 
       if (!isMountedRef.current || controller.signal.aborted) return;
 
       if (!fullResponse.trim()) {
-        throw new Error('Yanıt alınamadı. Lütfen tekrar deneyin.');
+        const fallbackText = await askIslamicQuestion(trimmed, {
+          history: historySnapshot.slice(-6),
+          topic: effectiveTopic,
+          signal: controller.signal,
+        });
+        if (!isMountedRef.current || controller.signal.aborted) return;
+        if (!fallbackText.trim()) {
+          throw new Error(
+            streamFailedBeforeText
+              ? 'Sunucuya bağlanılamadı. Lütfen tekrar deneyin.'
+              : 'Yanıt alınamadı. Lütfen tekrar deneyin.'
+          );
+        }
+        setMessages((prev) =>
+          prev.map((msg, idx) =>
+            idx === prev.length - 1 && msg.role === 'model'
+              ? { ...msg, text: fallbackText }
+              : msg
+          )
+        );
       }
     } catch (err: any) {
       if (!isMountedRef.current || controller.signal.aborted) return;

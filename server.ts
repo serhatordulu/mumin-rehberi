@@ -337,7 +337,25 @@ const parseTurkishNumber = (val: unknown): number => {
 const isReasonableGoldPrice = (price: number): boolean =>
   Number.isFinite(price) && price >= 100 && price <= 1000000;
 
-const fetchWithTimeout = async (url: string, timeoutMs = 6500): Promise<globalThis.Response> => {
+const TROY_OUNCE_IN_GRAMS = 31.1034768;
+
+const extractTruncgilGramGold = (data: Record<string, unknown> | null | undefined): number => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 0;
+  const candidateKeys = ['GRA', 'gram-altin', 'Gram Altın', 'altin-gram', 'HAS', 'gram-has-altin'];
+  for (const key of candidateKeys) {
+    const entry = data[key] as Record<string, unknown> | undefined;
+    if (!entry || typeof entry !== 'object') continue;
+    const rawPrice =
+      entry['Selling'] ?? entry['Satış'] ?? entry['satis'] ?? entry['Buying'] ?? entry['Alış'];
+    const parsed = parseTurkishNumber(rawPrice);
+    if (isReasonableGoldPrice(parsed)) {
+      return parsed;
+    }
+  }
+  return 0;
+};
+
+const fetchWithTimeout = async (url: string, timeoutMs = 4500): Promise<globalThis.Response> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -345,7 +363,7 @@ const fetchWithTimeout = async (url: string, timeoutMs = 6500): Promise<globalTh
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'MuminRehberi/1.0',
+        'User-Agent': 'Mozilla/5.0 (compatible; MuminRehberi/1.0)',
       },
     });
   } finally {
@@ -357,32 +375,43 @@ const fetchLiveGoldPriceFromVettedSources = async (): Promise<{
   price: number;
   source: string;
 } | null> => {
-  try {
-    const res = await fetchWithTimeout('https://finans.truncgil.com/today.json', 6500);
-    if (res.ok) {
-      const data = (await res.json()) as Record<string, Record<string, unknown>>;
-      const gold = data?.['Gram Altın'] || data?.['GRA'] || data?.['gram-altin'] || data?.['altin-gram'];
-      const rawPrice = gold?.['Satış'] ?? gold?.['Selling'] ?? gold?.['satis'];
-      const parsed = parseTurkishNumber(rawPrice);
-      if (isReasonableGoldPrice(parsed)) {
-        return { price: parsed, source: 'truncgil' };
+  for (const url of [
+    'https://finans.truncgil.com/v4/today.json',
+    'https://finans.truncgil.com/today.json',
+  ]) {
+    try {
+      const res = await fetchWithTimeout(url, 4500);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        const parsed = extractTruncgilGramGold(data);
+        if (isReasonableGoldPrice(parsed)) {
+          return { price: Math.round(parsed * 100) / 100, source: 'truncgil' };
+        }
       }
+    } catch {
+      // Try next source
     }
-  } catch {
-    // Primary source unavailable, continue to fallback
   }
 
-  try {
-    const res = await fetchWithTimeout('https://api.genelpara.com/embed/altin.json', 6500);
-    if (res.ok) {
-      const data = (await res.json()) as { GA?: { satis?: unknown } };
-      const parsed = parseTurkishNumber(data?.GA?.satis);
-      if (isReasonableGoldPrice(parsed)) {
-        return { price: parsed, source: 'genelpara' };
+  for (const url of [
+    'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/xau.json',
+    'https://latest.currency-api.pages.dev/v1/currencies/xau.json',
+  ]) {
+    try {
+      const res = await fetchWithTimeout(url, 4500);
+      if (res.ok) {
+        const data = (await res.json()) as { xau?: { try?: unknown } };
+        const xauTry = typeof data?.xau?.try === 'number' ? data.xau.try : Number(data?.xau?.try);
+        if (Number.isFinite(xauTry) && xauTry > 0) {
+          const gramTry = Math.round((xauTry / TROY_OUNCE_IN_GRAMS) * 100) / 100;
+          if (isReasonableGoldPrice(gramTry)) {
+            return { price: gramTry, source: 'xau_spot' };
+          }
+        }
       }
+    } catch {
+      // Try next CDN mirror
     }
-  } catch {
-    // Fallback unavailable
   }
 
   return null;
@@ -606,7 +635,6 @@ async function startServer() {
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
     res.write(': connected\n\n');

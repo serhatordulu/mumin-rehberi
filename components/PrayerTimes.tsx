@@ -5,7 +5,6 @@ import {
     BookOpen, Book, Hand, Headphones, AppIcon, Lock
 } from './Icons';
 import { DailyWidget } from './DailyWidget';
-import { DailyWorshipSummary } from './DailyWorshipSummary';
 import { useApp } from '../contexts/AppContext';
 import { CountdownTimer } from './CountdownTimer';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
@@ -457,10 +456,7 @@ export const PrayerTimes: React.FC = () => {
         </section>
       )}
 
-      {/* 4. Daily Worship Progress Summary */}
-      <DailyWorshipSummary />
-
-      {/* 5. Editorial Daily Wisdom Card */}
+      {/* 4. Editorial Daily Wisdom Card */}
       <DailyWidget officialHijriDate={hijriDate} currentDateKey={currentDateKey} />
 
       {/* Alarm Settings Sheet (Portaled to document.body with internal scroll) */}

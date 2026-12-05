@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  ASK_MAX_OUTPUT_TOKENS,
+  DAILY_GEMINI_LIMIT,
   GEMINI_MODEL,
   MAX_QUESTION_LENGTH,
   ThinkingLevel,
@@ -7,6 +9,7 @@ import {
   buildConversationContents,
   buildSystemInstruction,
   checkRateLimit,
+  consumeDailyGeminiQuota,
   formatGeminiError,
   getAI,
   readJsonBody,
@@ -56,8 +59,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const ai = getAI();
   if (!ai) {
-    sendJson(res, 500, {
-      error: 'Sunucu yapay zeka anahtarı (GEMINI_API_KEY) yapılandırılmamış.',
+    console.warn('Gemini ask unavailable: GEMINI_API_KEY is missing.');
+    sendJson(res, 503, {
+      error: 'Servis şu anda kullanılamıyor.',
+    });
+    return;
+  }
+
+  if (!consumeDailyGeminiQuota()) {
+    console.warn('Gemini daily global limit reached:', DAILY_GEMINI_LIMIT);
+    sendJson(res, 429, {
+      error: 'Günlük toplam yapay zeka istek sınırına ulaşıldı. Lütfen yarın tekrar deneyin.',
     });
     return;
   }
@@ -80,6 +92,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       contents: buildConversationContents(rawQuestion, body?.history),
       config: {
         systemInstruction: buildSystemInstruction(false, topic),
+        maxOutputTokens: ASK_MAX_OUTPUT_TOKENS,
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         abortSignal: controller.signal,
       },

@@ -15,20 +15,28 @@ const BANNER_ID = 'ca-app-pub-1771718011335866/5207213038';
 const INTERSTITIAL_ID = 'ca-app-pub-1771718011335866/2280232602';
 const IS_TESTING = !import.meta.env.PROD;
 
-// Dini uygulama hassasiyeti + kısa kullanım oturumu dengesi:
-// İlk açılışta 25 sn bekleme (splash/açılışta reklam yok), geçişler arası en az 60 sn ve en az 2 sekme adımı
-const INITIAL_INTERSTITIAL_DELAY_MS = 25 * 1000;
-const INTERSTITIAL_COOLDOWN_MS = 60 * 1000;
-const FAILED_LOAD_RETRY_MS = 30 * 1000;
-const MIN_NAV_STEPS_BETWEEN_INTERSTITIALS = 2;
+// Dini uygulama hassasiyeti:
+// İlk açılışta 90 sn bekleme, geçişler arası en az 4 dakika, en az 4 ekran adımı ve oturum başına en fazla 3 reklam
+const INITIAL_INTERSTITIAL_DELAY_MS = 90 * 1000;
+const INTERSTITIAL_COOLDOWN_MS = 4 * 60 * 1000;
+const FAILED_LOAD_RETRY_MS = 45 * 1000;
+const MIN_NAV_STEPS_BETWEEN_INTERSTITIALS = 4;
+const MAX_INTERSTITIALS_PER_SESSION = 3;
 
-// İbadet/okuma ekranlarına girerken kullanıcıyı bölmemek için bu sekmelere geçişte tam ekran reklam gösterilmez
+// Ana ekrana dönüşte ve ibadet/okuma/hassas ekranlara geçerken tam ekran reklam gösterilmez
 const QUIET_WORSHIP_ENTRY_TABS = new Set<AppTab>([
+  AppTab.HOME,
   AppTab.QURAN,
   AppTab.ZIKIR,
   AppTab.QIBLA,
   AppTab.DUA,
   AppTab.CUZ,
+  AppTab.HADITH,
+  AppTab.AUDIO_QURAN,
+  AppTab.ESMA_HUSNA,
+  AppTab.CENAZE,
+  AppTab.AI_ASSISTANT,
+  AppTab.PRIVACY,
 ]);
 
 export const AdMobHandler: React.FC = () => {
@@ -46,6 +54,7 @@ export const AdMobHandler: React.FC = () => {
   const cooldownElapsedRef = useRef(false);
   const isShowingInterstitialRef = useRef(false);
   const lastInterstitialShownAtRef = useRef<number>(0);
+  const interstitialCountRef = useRef(0);
   const prevTabRef = useRef(activeTab);
   const navStepCountRef = useRef(0);
 
@@ -118,7 +127,13 @@ export const AdMobHandler: React.FC = () => {
     };
 
     const prepareInterstitialSafe = async () => {
-      if (!isMounted || isShowingInterstitialRef.current) return false;
+      if (
+        !isMounted ||
+        isShowingInterstitialRef.current ||
+        interstitialCountRef.current >= MAX_INTERSTITIALS_PER_SESSION
+      ) {
+        return false;
+      }
       try {
         await AdMob.prepareInterstitial({
           adId: INTERSTITIAL_ID,
@@ -221,7 +236,9 @@ export const AdMobHandler: React.FC = () => {
             navStepCountRef.current = 0;
             lastInterstitialShownAtRef.current = Date.now();
             armCooldownTimer(INTERSTITIAL_COOLDOWN_MS);
-            prepareInterstitialSafe();
+            if (interstitialCountRef.current < MAX_INTERSTITIALS_PER_SESSION) {
+              prepareInterstitialSafe();
+            }
           })
         );
 
@@ -229,7 +246,9 @@ export const AdMobHandler: React.FC = () => {
           AdMob.addListener(InterstitialAdPluginEvents.FailedToShow, () => {
             isShowingInterstitialRef.current = false;
             isInterstitialReadyRef.current = false;
-            prepareInterstitialSafe();
+            if (interstitialCountRef.current < MAX_INTERSTITIALS_PER_SESSION) {
+              prepareInterstitialSafe();
+            }
           })
         );
 
@@ -285,6 +304,7 @@ export const AdMobHandler: React.FC = () => {
 
     if (!Capacitor.isNativePlatform()) return;
     if (
+      interstitialCountRef.current >= MAX_INTERSTITIALS_PER_SESSION ||
       QUIET_WORSHIP_ENTRY_TABS.has(activeTab) ||
       navStepCountRef.current < MIN_NAV_STEPS_BETWEEN_INTERSTITIALS ||
       !isAppActiveRef.current ||
@@ -311,6 +331,7 @@ export const AdMobHandler: React.FC = () => {
         isInterstitialReadyRef.current = false;
         navStepCountRef.current = 0;
         lastInterstitialShownAtRef.current = Date.now();
+        interstitialCountRef.current += 1;
       })
       .catch(() => {
         isShowingInterstitialRef.current = false;

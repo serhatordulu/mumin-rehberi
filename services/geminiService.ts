@@ -72,7 +72,13 @@ export const askIslamicQuestion = async (
     return payload?.text || 'Cevap alınamadı.';
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
+      if (options?.signal?.aborted) {
+        throw err;
+      }
       throw new GeminiServiceError('İstek zaman aşımına uğradı. Lütfen tekrar deneyin.');
+    }
+    if (err instanceof TypeError) {
+      throw new GeminiServiceError('Sunucuya bağlanılamadı. İnternet bağlantınızı kontrol edin.');
     }
     throw err;
   } finally {
@@ -108,7 +114,8 @@ export const askIslamicQuestionStream = async function* (
 
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      const isTransientStatus = response.status === 502 || response.status === 503 || response.status === 504;
+      const isTransientStatus =
+        response.status === 405 || response.status === 408 || response.status >= 500;
       throw new GeminiServiceError(getHttpErrorMessage(response.status, payload?.error), {
         status: response.status,
         fallbackEligible: isTransientStatus,

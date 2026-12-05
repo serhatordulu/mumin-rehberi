@@ -4,7 +4,15 @@ import { Share2, AppIcon, X, ChevronRight, Check, Copy } from './Icons';
 import { Share } from '@capacitor/share';
 import { useApp } from '../contexts/AppContext';
 import { AppTab } from '../types';
-import limestoneHikmetBgImg from '../src/assets/images/limestone_hikmet_bg_1795957682178.jpg';
+import suleymaniyeBgImg from '../src/assets/images/istanbul_suleymaniye_mosque_1795959340591.jpg';
+import sultanahmetBgImg from '../src/assets/images/istanbul_sultanahmet_mosque_1795959339815.jpg';
+import edirneSelimiyeBgImg from '../src/assets/images/edirne_selimiye_mosque_1796118470155.jpg';
+
+const STORY_MOSQUE_BACKDROPS = [
+  { src: suleymaniyeBgImg, alt: 'Süleymaniye Camii' },
+  { src: sultanahmetBgImg, alt: 'Sultanahmet Camii' },
+  { src: edirneSelimiyeBgImg, alt: 'Edirne Selimiye Camii' },
+];
 
 const DAILY_INFO = [
   { type: "Günün Ayeti", text: "Şüphesiz güçlükle beraber bir kolaylık vardır.", source: "İnşirah Suresi, 5. Ayet" },
@@ -339,6 +347,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
   const todayGregorian = new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' });
   const leadQuote = storyItems[0];
   const currentStory = storyItems[activeStoryIndex];
+  const currentBackdrop = STORY_MOSQUE_BACKDROPS[activeStoryIndex % STORY_MOSQUE_BACKDROPS.length];
 
   return (
     <>
@@ -349,7 +358,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
         <div className="w-16 h-16 rounded-full p-[2px] bg-gradient-to-tr from-emerald-500 via-teal-400 to-amber-400 shrink-0">
           <div className="w-full h-full rounded-full overflow-hidden border-2 border-white dark:border-slate-900 bg-warm-100 dark:bg-slate-800">
             <img
-              src={limestoneHikmetBgImg}
+              src={STORY_MOSQUE_BACKDROPS[0].src}
               alt="Günün Hikmeti"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -383,7 +392,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
           onPointerUp={handleCanvasPointerUp}
           onPointerCancel={handleCanvasPointerCancel}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed inset-x-0 z-[9999] bg-white dark:bg-black text-slate-900 dark:text-white flex flex-col justify-between select-none w-full overflow-hidden"
+          className="fixed inset-x-0 z-[9999] bg-[#0D1311] text-white flex flex-col justify-between select-none w-full overflow-hidden"
           style={{
             top: 'var(--vv-offset-top, 0px)',
             height: 'var(--vvh, 100dvh)',
@@ -395,14 +404,16 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
             borderRadius: dragY > 0 ? '20px' : undefined,
           }}
         >
-          {/* Edge-to-Edge Full-Bleed Backdrop */}
+          {/* Edge-to-Edge Serene Mosque Backdrop */}
           <img
-            src={limestoneHikmetBgImg}
-            alt="Hikaye Zemini"
+            key={currentBackdrop.alt}
+            src={currentBackdrop.src}
+            alt={currentBackdrop.alt}
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-[0.14] dark:opacity-35 pointer-events-none"
+            className="absolute inset-0 w-full h-full object-cover object-center scale-[1.03] opacity-65 pointer-events-none"
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-white/90 via-white/75 to-white/95 dark:from-black/80 dark:via-black/35 dark:to-black/85 pointer-events-none" />
+          {/* Measured Multi-Stop Scrim for Legible Typography */}
+          <div className="absolute inset-0 bg-gradient-to-b from-[#090E0C]/80 via-[#090E0C]/45 to-[#090E0C]/90 pointer-events-none" />
 
           {/* Top Instagram Progress Segments + Story Header */}
           <div
@@ -431,9 +442,9 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
                     }}
                     className="flex-1 py-2 -my-1.5 flex items-center cursor-pointer"
                   >
-                    <span className="block w-full h-[2.5px] bg-slate-900/15 dark:bg-white/30 rounded-full overflow-hidden">
+                    <span className="block w-full h-[2.5px] bg-white/30 rounded-full overflow-hidden">
                       <span
-                        className="block h-full bg-slate-900 dark:bg-white rounded-full"
+                        className="block h-full bg-white rounded-full"
                         style={{ width: `${widthPercent}%` }}
                       />
                     </span>
@@ -442,14 +453,14 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
               })}
             </div>
 
-            {/* Instagram Header: Avatar + Title/Timestamp + Close */}
+            {/* Story Header: Avatar + Title/Timestamp + Close */}
             <div className="flex items-center justify-between gap-2 py-0.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-full p-[1.5px] bg-gradient-to-tr from-emerald-500 via-teal-400 to-amber-400 shrink-0">
-                  <div className="w-full h-full rounded-full overflow-hidden bg-white dark:bg-slate-900">
+                  <div className="w-full h-full rounded-full overflow-hidden bg-slate-900">
                     <img
-                      src={limestoneHikmetBgImg}
-                      alt="Günün Hikmeti"
+                      src={currentBackdrop.src}
+                      alt={currentBackdrop.alt}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -457,14 +468,14 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[13px] font-semibold text-slate-900 dark:text-white truncate">
+                    <span className="text-[13px] font-semibold text-white truncate drop-shadow-sm">
                       Günün Hikmeti
                     </span>
-                    <span className="text-[12px] text-slate-500 dark:text-white/70 shrink-0">
+                    <span className="text-[12px] text-white/75 shrink-0">
                       {activeStoryIndex + 1}/{storyItems.length}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-white/70 truncate">
+                  <p className="text-[11px] text-white/75 truncate drop-shadow-sm">
                     {currentStory.type} · {hijriDate || todayGregorian}
                   </p>
                 </div>
@@ -478,34 +489,34 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
                   closeStory();
                 }}
                 aria-label="Hikayeyi Kapat"
-                className="min-w-[44px] min-h-[44px] -mr-2 rounded-full flex items-center justify-center text-slate-800 dark:text-white active:scale-90 transition-transform shrink-0"
+                className="min-w-[44px] min-h-[44px] -mr-2 rounded-full flex items-center justify-center text-white/95 hover:text-white active:scale-90 transition-transform shrink-0"
               >
                 <AppIcon icon={X} size={24} />
               </button>
             </div>
           </div>
 
-          {/* Center Fullscreen Story Quote */}
-          <div className="relative z-20 flex-1 w-full max-w-[480px] mx-auto flex flex-col justify-center px-7 py-6 pointer-events-none">
-            <div className="space-y-5">
-              <span className="inline-block text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-700 dark:text-emerald-300">
+          {/* Center Fullscreen Story Quote on Frosted Reading Surface */}
+          <div className="relative z-20 flex-1 w-full max-w-[480px] mx-auto flex flex-col justify-center px-5 py-6 pointer-events-none">
+            <div className="rounded-[16px] bg-[#0B110F]/62 backdrop-blur-[10px] border border-white/15 px-6 py-7 shadow-[0_16px_44px_rgba(0,0,0,0.42)] space-y-5">
+              <span className="inline-block text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E6C98C]">
                 {currentStory.type}
               </span>
 
-              <p className="font-display text-[25px] sm:text-[28px] font-medium text-slate-900 dark:text-white leading-[1.42] tracking-[-0.01em]">
+              <p className="font-display text-[23px] sm:text-[27px] font-medium text-[#FAF8F4] leading-[1.45] tracking-[-0.01em]">
                 “{currentStory.text}”
               </p>
 
               <div className="flex items-center gap-2.5 pt-1">
-                <span className="w-6 h-[1.5px] bg-emerald-600/70 dark:bg-white/60 rounded-full" />
-                <p className="text-sm font-medium text-slate-600 dark:text-white/85">
+                <span className="w-6 h-[1.5px] bg-[#CEB57E]/80 rounded-full" />
+                <p className="text-sm font-medium text-[#E7E2D8]">
                   {currentStory.source}
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Bottom Instagram Story Action Bar */}
+          {/* Bottom Story Action Bar */}
           <div
             className={`relative z-30 w-full max-w-[480px] mx-auto px-4 pt-2 flex items-center gap-2.5 transition-opacity duration-200 ${
               isChromeHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
@@ -515,7 +526,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
             <button
               type="button"
               onClick={handleShare}
-              className="flex-1 min-h-[46px] px-5 rounded-full border border-slate-900/15 dark:border-white/25 bg-slate-900/[0.04] dark:bg-white/10 backdrop-blur-md text-slate-900 dark:text-white text-sm font-medium flex items-center justify-between active:scale-[0.98] transition-all"
+              className="flex-1 min-h-[46px] px-5 rounded-full border border-white/25 bg-black/35 backdrop-blur-md text-white text-sm font-medium flex items-center justify-between active:scale-[0.98] transition-all"
             >
               <span>{copied ? 'Panoya Kopyalandı' : 'Hikayeyi Paylaş'}</span>
               <AppIcon icon={copied ? Check : Share2} sizeName="sm" />
@@ -525,7 +536,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
               type="button"
               onClick={handleCopy}
               aria-label="Metni Kopyala"
-              className="min-w-[46px] min-h-[46px] rounded-full border border-slate-900/15 dark:border-white/25 bg-slate-900/[0.04] dark:bg-white/10 backdrop-blur-md text-slate-900 dark:text-white flex items-center justify-center active:scale-90 transition-all shrink-0"
+              className="min-w-[46px] min-h-[46px] rounded-full border border-white/25 bg-black/35 backdrop-blur-md text-white flex items-center justify-center active:scale-90 transition-all shrink-0"
             >
               <AppIcon icon={copied ? Check : Copy} sizeName="sm" />
             </button>
