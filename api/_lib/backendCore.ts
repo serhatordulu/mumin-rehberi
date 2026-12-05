@@ -62,11 +62,13 @@ const BASE_ALLOWED_ORIGINS = new Set<string>([
 
 const getAllowedOrigins = (req?: IncomingMessage): Set<string> => {
   const allowed = new Set<string>(BASE_ALLOWED_ORIGINS);
-  const host = typeof req?.headers?.host === 'string' ? req.headers.host.trim() : '';
-  if (host) {
-    allowed.add(`https://${host}`);
-    if (host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
-      allowed.add(`http://${host}`);
+  for (const rawHost of [req?.headers?.host, req?.headers?.['x-forwarded-host']]) {
+    const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost || '').split(',')[0].trim();
+    if (host) {
+      allowed.add(`https://${host}`);
+      if (host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
+        allowed.add(`http://${host}`);
+      }
     }
   }
   const vercelUrl = process.env.VERCEL_URL?.trim();
@@ -89,6 +91,22 @@ const getAllowedOrigins = (req?: IncomingMessage): Set<string> => {
     }
   }
   return allowed;
+};
+
+const isAllowedOrigin = (origin: string, req?: IncomingMessage): boolean => {
+  if (getAllowedOrigins(req).has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    if (
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'capacitor:')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 };
 
 export const getClientIp = (req: IncomingMessage): string => {
@@ -121,7 +139,7 @@ export const applySecurityAndCorsHeaders = (
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   const origin = req.headers.origin;
-  if (typeof origin === 'string' && getAllowedOrigins(req).has(origin)) {
+  if (typeof origin === 'string' && isAllowedOrigin(origin, req)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');

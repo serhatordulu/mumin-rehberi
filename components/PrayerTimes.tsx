@@ -43,7 +43,7 @@ const PrayerTimesSkeleton = () => (
 export const PrayerTimes: React.FC = () => {
   const { setActiveTab, vibrationEnabled, location, refreshLocation, openLocationPicker, registerBackHandler } = useApp();
 
-  const { times, nextDayImsak, hijriDate, dataSource, loading: timesLoading, error: timesError, currentDateKey } = usePrayerTimes(
+  const { times, nextDayImsak, hijriDate, loading: timesLoading, error: timesError, currentDateKey } = usePrayerTimes(
     location.coords,
     location.diyanetDistrictId
   );
@@ -341,26 +341,13 @@ export const PrayerTimes: React.FC = () => {
       {times && (
         <section className="space-y-2.5 shrink-0">
           <div className="flex items-baseline justify-between gap-2 px-0.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                Günün Vakitleri
-              </h3>
-              {dataSource && (
-                <span className="px-2 py-0.5 rounded-[5px] bg-warm-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 text-[10px] font-medium text-slate-600 dark:text-slate-400 truncate">
-                  {dataSource === 'diyanet' ? 'Diyanet verisi' : 'Aladhan hesabı (Metot 13)'}
-                </span>
-              )}
-            </div>
+            <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              Günün Vakitleri
+            </h3>
             <span className="text-xs text-slate-500 dark:text-slate-400 capitalize whitespace-nowrap shrink-0">
               {todayFormatted}
             </span>
           </div>
-
-          {!isNativeAlarmsSupported && (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
-              Alarmlar yalnızca mobil uygulamada çalışır.
-            </p>
-          )}
 
           <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3">
             {PRAYER_LIST.map((item) => {

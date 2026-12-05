@@ -17,9 +17,10 @@ import {
   sanitizeTopic,
   sendJson,
   sleepWithAbort,
-} from '../_lib/backendCore';
+} from '../_lib/backendCore.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
   if (applySecurityAndCorsHeaders(req, res)) {
     return;
   }
@@ -253,5 +254,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     clientController.signal.removeEventListener('abort', onClientAbort);
     req.off('close', onClose);
     res.off('close', onClose);
+  }
+  } catch (unhandled) {
+    console.error('Unhandled /api/gemini/stream error:', unhandled);
+    if (!res.writableEnded) {
+      sendJson(res, 500, { error: 'Servis şu anda kullanılamıyor.' });
+    }
   }
 }

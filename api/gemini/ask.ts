@@ -15,9 +15,10 @@ import {
   readJsonBody,
   sanitizeTopic,
   sendJson,
-} from '../_lib/backendCore';
+} from '../_lib/backendCore.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
   if (applySecurityAndCorsHeaders(req, res)) {
     return;
   }
@@ -127,5 +128,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     clearTimeout(timeoutTimer);
     req.off('close', onClose);
     res.off('close', onClose);
+  }
+  } catch (unhandled) {
+    console.error('Unhandled /api/gemini/ask error:', unhandled);
+    if (!res.writableEnded) {
+      sendJson(res, 500, { error: 'Servis şu anda kullanılamıyor.' });
+    }
   }
 }
