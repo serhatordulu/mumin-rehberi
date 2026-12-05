@@ -8,6 +8,7 @@
         "@capacitor-community/admob": "^6.0.0",
         "@capacitor/app": "^6.0.2",
         "@capacitor/core": "^6.2.2",
+        "@capacitor/filesystem": "^6.0.4",
         "@capacitor/haptics": "^6.0.2",
         "@capacitor/keyboard": "^6.0.3",
         "@capacitor/local-notifications": "^6.1.1",
@@ -101,6 +102,8 @@
     "@capacitor/cli": ["@capacitor/cli@6.2.4", "", { "dependencies": { "@ionic/cli-framework-output": "^2.2.5", "@ionic/utils-fs": "^3.1.6", "@ionic/utils-subprocess": "2.1.11", "@ionic/utils-terminal": "^2.3.3", "commander": "^9.3.0", "debug": "^4.3.4", "env-paths": "^2.2.0", "kleur": "^4.1.4", "native-run": "^2.0.0", "open": "^8.4.0", "plist": "^3.0.5", "prompts": "^2.4.2", "rimraf": "^4.4.1", "semver": "^7.3.7", "tar": "^6.1.11", "tslib": "^2.4.0", "xml2js": "^0.5.0" }, "bin": { "cap": "bin/capacitor", "capacitor": "bin/capacitor" } }, "sha512-FdGiOT2h1TaxEzJuFy3lBNv2yz13AXoSvnapVyLoJq//gQSS3oCC1VCxTiprcNuXhLyqVRW4CNbH5ejZAqESew=="],
 
     "@capacitor/core": ["@capacitor/core@6.2.4", "", { "dependencies": { "tslib": "^2.1.0" } }, "sha512-9AvlC4PE4KErHfVsYNTTQT71gVfKZVk3N4SDYme0fyFbmgL3enjzwJYZxabMuVAcXbGTCzo48SjEcRYg1ByQbw=="],
+
+    "@capacitor/filesystem": ["@capacitor/filesystem@6.0.4", "", { "peerDependencies": { "@capacitor/core": "^6.0.0" } }, "sha512-eFlg/ZrwYA4Y6ClLRRikudVu2XvuZxfX/XC0ky9MgfbC9dyqTnVkkEoWM6vr1xR89YNY4mB0EeVTet1m1Jcumw=="],
 
     "@capacitor/haptics": ["@capacitor/haptics@6.0.3", "", { "peerDependencies": { "@capacitor/core": "^6.0.0" } }, "sha512-6yKF0+lRUZEEx1GDFWgnKHia974np7o1OgmRl/btL9cSMZh0TSDZTyDMH/qcy4AM39CfuIeLs4N4h5lwixXLuQ=="],
 
