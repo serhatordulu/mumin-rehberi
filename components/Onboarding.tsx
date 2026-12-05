@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ChevronRight, ChevronLeft, Bell, Check } from './Icons';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { ChevronRight, ChevronLeft, Bell, Loader2 } from './Icons';
+import { NotificationService } from '../services/notificationService';
 import onboardingVakitImg from '../src/assets/images/onboarding_vakit_qibla_1796118468282.jpg';
 import onboardingQuranImg from '../src/assets/images/onboarding_quran_dhikr_1796118468167.jpg';
 import onboardingPeaceImg from '../src/assets/images/onboarding_peace_guidance_1796118469508.jpg';
@@ -25,7 +28,7 @@ const SLIDES = [
     {
         kicker: '03 · Vakit ve Dua Hatırlatıcı',
         title: 'Önemli vakitleri ve dualarınızı kaçırmayın',
-        desc: 'Namaz vakti alarmlarını ve özel dua hatırlatıcılarınızı dilediğiniz gibi ayarlayarak önemli vakitleri zamanında takip edin.',
+        desc: 'Namaz vakti alarmlarını ve özel dua hatırlatıcılarını zamanında alabilmek için İleri butonuna dokunduğunuzda bildirim izni istenecektir.',
         image: onboardingPeaceImg,
         isPermissionStep: true,
     },
@@ -33,6 +36,8 @@ const SLIDES = [
 
 export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
     const [step, setStep] = useState(0);
+    const [isRequestingPermission, setIsRequestingPermission] = useState(false);
+    const [showSuppressedNotice, setShowSuppressedNotice] = useState(false);
 
     const finishOnboarding = () => {
         try {
@@ -44,12 +49,52 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
         onComplete();
     };
 
-    const handleNext = () => {
+    const requestNotificationPermission = async () => {
+        if (isRequestingPermission) return;
+        setIsRequestingPermission(true);
+        setShowSuppressedNotice(false);
+
+        const startedAt = Date.now();
+        try {
+            try {
+                localStorage.setItem('notif_permission_requested', 'true');
+            } catch {
+                // Storage unavailable
+            }
+            if (Capacitor.isNativePlatform()) {
+                const current = await LocalNotifications.checkPermissions().catch(() => null);
+                if (current?.display === 'granted') {
+                    finishOnboarding();
+                    return;
+                }
+
+                const granted = await NotificationService.requestPermissions();
+                const elapsed = Date.now() - startedAt;
+
+                if (granted || elapsed >= 250) {
+                    finishOnboarding();
+                    return;
+                }
+
+                setShowSuppressedNotice(true);
+                return;
+            }
+
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+                await Notification.requestPermission().catch(() => {});
+            }
+            finishOnboarding();
+        } finally {
+            setIsRequestingPermission(false);
+        }
+    };
+
+    const handleNext = async () => {
         if (step < SLIDES.length - 1) {
             setStep((s) => s + 1);
             return;
         }
-        finishOnboarding();
+        await requestNotificationPermission();
     };
 
     const slide = SLIDES[step];
@@ -72,7 +117,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                 <button
                     type="button"
                     onClick={finishOnboarding}
-                    className="min-h-[44px] min-w-[44px] px-3 flex items-center justify-end text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
+                    disabled={isRequestingPermission}
+                    className="min-h-[44px] min-w-[44px] px-3 flex items-center justify-end text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0 disabled:opacity-50"
                 >
                     Atla
                 </button>
@@ -110,6 +156,34 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                                 {slide.desc}
                             </p>
                         </div>
+
+                        {showSuppressedNotice && slide.isPermissionStep && (
+                            <div className="p-3.5 rounded-[12px] bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 space-y-2">
+                                <p className="font-semibold flex items-center gap-1.5">
+                                    <Bell size={14} className="shrink-0" />
+                                    <span>Bildirim izni daha önce kapatılmış görünüyor</span>
+                                </p>
+                                <p className="text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                                    Cihazınız sistem bildirim penceresini engellediyse telefonunuzun Ayarlar &gt; Uygulamalar &gt; Mümin Rehberi &gt; Bildirimler kısmından izin verebilirsiniz.
+                                </p>
+                                <div className="flex items-center gap-2 pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={requestNotificationPermission}
+                                        className="px-3 py-2 rounded-[8px] bg-amber-600 text-white font-semibold text-xs"
+                                    >
+                                        Tekrar Dene
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={finishOnboarding}
+                                        className="px-3 py-2 rounded-[8px] bg-white/80 dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-amber-300/70 dark:border-amber-800 font-semibold text-xs"
+                                    >
+                                        Uygulamaya Geç
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </motion.div>
                 </AnimatePresence>
             </div>
@@ -122,7 +196,10 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                             key={i}
                             type="button"
                             aria-label={`Adım ${i + 1}`}
-                            onClick={() => setStep(i)}
+                            onClick={() => {
+                                setShowSuppressedNotice(false);
+                                setStep(i);
+                            }}
                             className="flex-1 py-2 flex items-center"
                         >
                             <span
@@ -140,9 +217,13 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                     {step > 0 && (
                         <button
                             type="button"
-                            onClick={() => setStep((s) => Math.max(0, s - 1))}
+                            onClick={() => {
+                                setShowSuppressedNotice(false);
+                                setStep((s) => Math.max(0, s - 1));
+                            }}
+                            disabled={isRequestingPermission}
                             aria-label="Önceki adım"
-                            className="min-w-[48px] min-h-[48px] rounded-[11px] bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center active:scale-95 transition-transform shrink-0"
+                            className="min-w-[48px] min-h-[48px] rounded-[11px] bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center active:scale-95 transition-transform shrink-0 disabled:opacity-50"
                         >
                             <ChevronLeft size={18} />
                         </button>
@@ -151,16 +232,17 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                     <button
                         type="button"
                         onClick={handleNext}
-                        className="flex-1 min-h-[48px] px-5 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-sm rounded-[11px] flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                        disabled={isRequestingPermission}
+                        className="flex-1 min-h-[48px] px-5 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-sm rounded-[11px] flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-70"
                     >
-                        {slide.isPermissionStep ? (
+                        {isRequestingPermission ? (
                             <>
-                                <Check size={18} />
-                                <span>Başla</span>
+                                <Loader2 size={18} className="animate-spin" />
+                                <span>İzin İsteniyor...</span>
                             </>
                         ) : (
                             <>
-                                <span>Devam Et</span>
+                                <span>İleri</span>
                                 <ChevronRight size={18} />
                             </>
                         )}

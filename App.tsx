@@ -89,15 +89,24 @@ const AppContent: React.FC = () => {
     };
 
     const initStartupNotifications = async () => {
-      if (!startupNotifPromptedRef.current) {
+      if (!showOnboarding && !startupNotifPromptedRef.current) {
         startupNotifPromptedRef.current = true;
+        let alreadyPromptedInOnboarding = false;
         try {
-          const perm = await LocalNotifications.checkPermissions();
-          if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') {
-            await NotificationService.requestPermissions();
-          }
+          alreadyPromptedInOnboarding = localStorage.getItem('notif_permission_requested') === 'true';
         } catch {
-          // Ignore permission prompt errors
+          alreadyPromptedInOnboarding = false;
+        }
+        if (!alreadyPromptedInOnboarding) {
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            const perm = await LocalNotifications.checkPermissions();
+            if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') {
+              await NotificationService.requestPermissions();
+            }
+          } catch {
+            // Ignore permission prompt errors
+          }
         }
       }
       syncScheduledNotifications();
@@ -123,7 +132,7 @@ const AppContent: React.FC = () => {
       isMounted = false;
       appStateHandle?.remove();
     };
-  }, [location.coords?.latitude, location.coords?.longitude, location.diyanetDistrictId]);
+  }, [showOnboarding, location.coords?.latitude, location.coords?.longitude, location.diyanetDistrictId]);
 
   // Android Edge-to-Edge & SafeArea Insets (mount-only with listener cleanup)
   useEffect(() => {
