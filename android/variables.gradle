@@ -1,7 +1,9 @@
 ext {
     minSdkVersion = 22
-    compileSdkVersion = 35
-    targetSdkVersion = 35
+    compileSdkVersion = 36
+    targetSdkVersion = 36
+    buildToolsVersion = '36.0.0'
+    kotlin_version = '1.9.25'
     androidxActivityVersion = '1.8.0'
     androidxAppCompatVersion = '1.6.1'
     androidxCoordinatorLayoutVersion = '1.2.0'

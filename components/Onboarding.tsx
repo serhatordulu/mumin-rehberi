@@ -25,7 +25,7 @@ const SLIDES = [
     {
         kicker: '03 · Vakit ve Dua Hatırlatıcı',
         title: 'Önemli vakitleri ve dualarınızı kaçırmayın',
-        desc: 'Vakit alarmlarını veya özel dua hatırlatıcılarını dilediğiniz zaman açabilirsiniz; bildirim izni yalnızca siz bir alarm ya da hatırlatıcı etkinleştirdiğinizde istenir.',
+        desc: 'Namaz vakti alarmlarını ve özel dua hatırlatıcılarınızı dilediğiniz gibi ayarlayarak önemli vakitleri zamanında takip edin.',
         image: onboardingPeaceImg,
         isPermissionStep: true,
     },
@@ -170,7 +170,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                 {slide.isPermissionStep && (
                     <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
                         <Bell size={12} />
-                        <span>İzinler yalnızca ilgili özelliği açtığınızda istenir</span>
+                        <span>Bildirim tercihlerinizi uygulama içinden dilediğiniz zaman değiştirebilirsiniz</span>
                     </p>
                 )}
             </div>

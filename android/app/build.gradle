@@ -3,6 +3,7 @@ apply plugin: 'com.android.application'
 android {
     namespace "com.mumin.rehberi"
     compileSdk rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
     defaultConfig {
         applicationId "com.mumin.rehberi"
         minSdkVersion rootProject.ext.minSdkVersion

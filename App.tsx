@@ -1,8 +1,9 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { SafeArea } from 'capacitor-plugin-safe-area';
 import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { AppTab } from './types';
 import { Loader2, AppIcon } from './components/Icons';
 import { NotificationService } from './services/notificationService';
@@ -64,7 +65,9 @@ const AppContent: React.FC = () => {
       return !localStorage.getItem('has_seen_onboarding');
   });
 
-  // Hide native splash, migrate/evict old prayer caches, and silently sync opt-in notifications on startup/resume
+  const startupNotifPromptedRef = useRef(false);
+
+  // Hide native splash, migrate/evict old prayer caches, request notification permission on startup, and sync notifications
   useEffect(() => {
     migrateAndEvictPrayerCaches().catch(() => {});
 
@@ -85,7 +88,22 @@ const AppContent: React.FC = () => {
       }).catch(() => {});
     };
 
-    syncScheduledNotifications();
+    const initStartupNotifications = async () => {
+      if (!startupNotifPromptedRef.current) {
+        startupNotifPromptedRef.current = true;
+        try {
+          const perm = await LocalNotifications.checkPermissions();
+          if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') {
+            await NotificationService.requestPermissions();
+          }
+        } catch {
+          // Ignore permission prompt errors
+        }
+      }
+      syncScheduledNotifications();
+    };
+
+    initStartupNotifications();
 
     let appStateHandle: { remove: () => Promise<void> } | null = null;
     let isMounted = true;
