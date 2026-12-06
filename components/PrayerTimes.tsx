@@ -255,6 +255,8 @@ export const PrayerTimes: React.FC = () => {
         district={location.district}
         isLocationRefreshing={location.loading}
         onRefreshLocation={refreshLocation}
+        officialHijriDate={hijriDate}
+        currentDateKey={currentDateKey}
         onLocationClick={() =>
           openLocationPicker({
             subtitle: 'Diyanet verilerine dayalı il ve ilçe seçin',
@@ -278,7 +280,7 @@ export const PrayerTimes: React.FC = () => {
               setActiveTab(link.tab);
               if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
             }}
-            className="min-h-[64px] sm:min-h-[72px] flex flex-col items-center justify-center gap-1.5 limestone-surface bg-warm-50/90 dark:bg-slate-900/90 backdrop-blur-[12px] border border-limestone-200/10 rounded-[10px] px-2 py-2.5 arch-soft-shadow active:scale-[0.97] transition-all hover:border-emerald-500/45"
+            className="min-h-[64px] sm:min-h-[72px] flex flex-col items-center justify-center gap-1.5 limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 rounded-[10px] px-2 py-2.5 arch-soft-shadow active:scale-[0.97] transition-all hover:border-emerald-500/45"
           >
             <AppIcon icon={link.icon} size={18} className="text-emerald-700 dark:text-emerald-400" />
             <span className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -364,10 +366,10 @@ export const PrayerTimes: React.FC = () => {
               return (
                 <div
                   key={item.label}
-                  className={`flex flex-col justify-between p-3 sm:p-3.5 rounded-[10px] border transition-all arch-soft-shadow backdrop-blur-[12px] ${
+                  className={`flex flex-col justify-between p-3 sm:p-3.5 rounded-[10px] border transition-all arch-soft-shadow ${
                     isHighlighted
                       ? 'limestone-surface bg-emerald-600/95 dark:bg-emerald-800/60 border-limestone-200/10 text-white'
-                      : 'limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border-limestone-200/10 text-slate-900 dark:text-slate-100'
+                      : 'limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border-limestone-200/10 text-slate-900 dark:text-slate-100'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5 mb-1.5">
@@ -444,7 +446,7 @@ export const PrayerTimes: React.FC = () => {
       )}
 
       {/* 4. Editorial Daily Wisdom Card */}
-      <DailyWidget officialHijriDate={hijriDate} currentDateKey={currentDateKey} />
+      <DailyWidget currentDateKey={currentDateKey} />
 
       {/* Alarm Settings Sheet (Portaled to document.body with internal scroll) */}
       <PortalSheet

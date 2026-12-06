@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useMemo } from 'react';
+import React, { useRef, useEffect, useState, useMemo, useCallback, memo, startTransition } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { AppTab, ThemeMode } from '../types';
 import {
@@ -104,6 +104,68 @@ const NavTab: React.FC<NavTabProps> = ({ isActive, icon: Icon, label, onClick, a
     </button>
 );
 
+const ModuleCatalog = memo(({ onSelectTab }: { onSelectTab: (tab: AppTab) => void }) => (
+    <>
+        {/* Featured Assistant Entry */}
+        <button
+            onClick={() => onSelectTab(AppTab.AI_ASSISTANT)}
+            className="w-full flex items-center justify-between p-4 rounded-[10px] bg-emerald-600 dark:bg-emerald-700 text-white arch-soft-shadow active:scale-[0.99] transition-transform text-left"
+        >
+            <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-[7px] bg-white/15 flex items-center justify-center shrink-0">
+                    <AppIcon icon={MessageCircle} sizeName="md" />
+                </div>
+                <div className="min-w-0">
+                    <span className="font-display text-base font-medium block leading-tight truncate">
+                        {FEATURED_ASSISTANT_ITEM.label}
+                    </span>
+                    <span className="text-xs text-white/80 block mt-0.5 truncate">
+                        {FEATURED_ASSISTANT_ITEM.desc}
+                    </span>
+                </div>
+            </div>
+            <AppIcon icon={ChevronRight} sizeName="md" className="text-white/80 shrink-0" />
+        </button>
+
+        {/* Consolidated 3 Categories */}
+        {MODULE_GROUPS.map((group) => (
+            <div key={group.category} className="space-y-2">
+                <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
+                    {group.category}
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {group.items.map((item) => (
+                        <button
+                            key={item.id}
+                            onClick={() => {
+                                if (item.action) {
+                                    item.action();
+                                } else if (item.tab) {
+                                    onSelectTab(item.tab);
+                                }
+                            }}
+                            className="w-full flex items-center gap-3.5 px-3.5 py-2.5 min-h-[56px] text-left bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-[10px] arch-soft-shadow hover:bg-warm-100/80 dark:hover:bg-slate-800/80 active:bg-warm-100 dark:active:bg-slate-800 transition-colors"
+                        >
+                            <div className="w-9 h-9 rounded-[7px] bg-warm-200 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                                <AppIcon icon={item.icon} sizeName="sm" />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                                <span className="text-sm font-medium text-slate-900 dark:text-slate-100 block truncate">
+                                    {item.label}
+                                </span>
+                                <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
+                                    {item.desc}
+                                </span>
+                            </div>
+                            <AppIcon icon={ChevronRight} sizeName="sm" className="text-slate-400 shrink-0" />
+                        </button>
+                    ))}
+                </div>
+            </div>
+        ))}
+    </>
+));
+
 export const MainLayout: React.FC<MainLayoutProps> = ({
     children,
     showHeader = true,
@@ -159,16 +221,16 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
     };
 
     const handlePrivacyClick = () => {
-        setActiveTab(AppTab.PRIVACY);
         setShowThemeMenu(false);
         setShowMenu(false);
+        startTransition(() => setActiveTab(AppTab.PRIVACY));
     };
 
-    const openModuleTab = (tab: AppTab) => {
+    const openModuleTab = useCallback((tab: AppTab) => {
         if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
-        setActiveTab(tab);
         setShowMenu(false);
-    };
+        startTransition(() => setActiveTab(tab));
+    }, [vibrationEnabled, setShowMenu, setActiveTab]);
 
     const normalizedMenuQuery = normalizeTurkishSearch(menuSearch);
 
@@ -190,13 +252,13 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
         <div className="flex flex-col h-full w-full max-w-[480px] sm:max-w-[720px] md:max-w-[900px] lg:max-w-[1040px] mx-auto bg-warm-200 dark:bg-slate-950 sm:border-x border-slate-200/80 dark:border-slate-800 relative overflow-hidden">
             {showHeader && (
                 <header
-                    className="bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0 z-[110] sticky top-0"
+                    className="bg-warm-200/[0.98] dark:bg-slate-950/[0.98] px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0 z-[110] sticky top-0"
                     style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
                 >
                     <button
                         onClick={() => {
-                            setActiveTab(AppTab.HOME);
                             setShowMenu(false);
+                            startTransition(() => setActiveTab(AppTab.HOME));
                         }}
                         className="flex items-center min-h-[44px] text-left whitespace-nowrap min-w-0"
                     >
@@ -208,8 +270,8 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                     <div className="flex items-center gap-1 shrink-0" ref={themeMenuRef}>
                         <button
                             onClick={() => {
-                                setActiveTab(AppTab.PROFILE);
                                 setShowMenu(false);
+                                startTransition(() => setActiveTab(AppTab.PROFILE));
                             }}
                             aria-label="Manevi Karne"
                             className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center transition-colors active:scale-95 ${
@@ -240,8 +302,9 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                                         initial={{ opacity: 0, scale: 0.96, y: -4 }}
                                         animate={{ opacity: 1, scale: 1, y: 0 }}
                                         exit={{ opacity: 0, scale: 0.96, y: -4 }}
-                                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                                        className="absolute right-0 top-full mt-2 w-56 max-h-[min(360px,calc(var(--vvh,100dvh)-140px))] overflow-y-auto no-scrollbar overscroll-contain limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 rounded-[10px] z-50 arch-soft-shadow"
+                                        transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                                        style={{ transformOrigin: 'top right', willChange: 'transform, opacity' }}
+                                        className="absolute right-0 top-full mt-2 w-56 max-h-[min(360px,calc(var(--vvh,100dvh)-140px))] overflow-y-auto no-scrollbar overscroll-contain bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-[10px] z-50 arch-soft-shadow"
                                     >
                                         <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800">
                                             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -315,7 +378,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
             </main>
 
             {showBottomNav && !isKeyboardOpen && (
-                <div className="shrink-0 bg-warm-50/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 relative z-50 w-full">
+                <div className="shrink-0 bg-warm-50/[0.98] dark:bg-slate-900/[0.98] border-t border-slate-200/90 dark:border-slate-800 relative z-50 w-full">
                     <nav className="min-h-[56px] sm:min-h-[60px] py-1 flex items-stretch justify-around px-1 sm:px-4 w-full max-w-2xl mx-auto">
                         <NavTab
                             isActive={activeTab === AppTab.HOME && !showMenu}
@@ -461,65 +524,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                             </div>
                         )
                     ) : (
-                        <>
-                            {/* Featured Assistant Entry */}
-                            <button
-                                onClick={() => openModuleTab(AppTab.AI_ASSISTANT)}
-                                className="w-full flex items-center justify-between p-4 rounded-[10px] bg-emerald-600 dark:bg-emerald-700 text-white arch-soft-shadow active:scale-[0.99] transition-transform text-left"
-                            >
-                                <div className="flex items-center gap-3.5 min-w-0">
-                                    <div className="w-11 h-11 rounded-[7px] bg-white/15 flex items-center justify-center shrink-0">
-                                        <AppIcon icon={MessageCircle} sizeName="md" />
-                                    </div>
-                                    <div className="min-w-0">
-                                        <span className="font-display text-base font-medium block leading-tight truncate">
-                                            {FEATURED_ASSISTANT_ITEM.label}
-                                        </span>
-                                        <span className="text-xs text-white/80 block mt-0.5 truncate">
-                                            {FEATURED_ASSISTANT_ITEM.desc}
-                                        </span>
-                                    </div>
-                                </div>
-                                <AppIcon icon={ChevronRight} sizeName="md" className="text-white/80 shrink-0" />
-                            </button>
-
-                            {/* Consolidated 3 Categories */}
-                            {MODULE_GROUPS.map((group) => (
-                                <div key={group.category} className="space-y-2">
-                                    <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
-                                        {group.category}
-                                    </h4>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                                        {group.items.map((item) => (
-                                            <button
-                                                key={item.id}
-                                                onClick={() => {
-                                                    if (item.action) {
-                                                        item.action();
-                                                    } else if (item.tab) {
-                                                        openModuleTab(item.tab);
-                                                    }
-                                                }}
-                                                className="w-full flex items-center gap-3.5 px-3.5 py-2.5 min-h-[56px] text-left bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-[10px] arch-soft-shadow hover:bg-warm-100/80 dark:hover:bg-slate-800/80 active:bg-warm-100 dark:active:bg-slate-800 transition-colors"
-                                            >
-                                                <div className="w-9 h-9 rounded-[7px] bg-warm-200 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                                                    <AppIcon icon={item.icon} sizeName="sm" />
-                                                </div>
-                                                <div className="flex-1 min-w-0">
-                                                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100 block truncate">
-                                                        {item.label}
-                                                    </span>
-                                                    <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
-                                                        {item.desc}
-                                                    </span>
-                                                </div>
-                                                <AppIcon icon={ChevronRight} sizeName="sm" className="text-slate-400 shrink-0" />
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                            ))}
-                        </>
+                        <ModuleCatalog onSelectTab={openModuleTab} />
                     )}
                     {/* Inline utility shortcuts on compact landscape / short viewports */}
                     {!normalizedMenuQuery && (

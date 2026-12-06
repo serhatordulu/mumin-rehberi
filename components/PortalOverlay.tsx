@@ -65,6 +65,7 @@ export const PortalSheet: React.FC<PortalSheetProps> = ({
             paddingBottom: isKeyboardOpen
               ? '0px'
               : 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))',
+            willChange: 'opacity',
           }}
           onClick={onClose}
         >
@@ -74,6 +75,7 @@ export const PortalSheet: React.FC<PortalSheetProps> = ({
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            style={{ willChange: 'transform' }}
             className={`w-full ${maxWidthClass} ${heightClass} max-h-full ${
               alignDesktopCenter ? 'rounded-t-[18px] sm:rounded-[16px]' : 'rounded-t-[18px]'
             } flex flex-col overflow-hidden ${sheetClassName}`}
@@ -134,7 +136,7 @@ export const PortalDialog: React.FC<PortalDialogProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className={`fixed inset-x-0 ${zIndexClass} flex items-center justify-center px-4 sm:px-6 bg-black/55 backdrop-blur-sm`}
+          className={`fixed inset-x-0 ${zIndexClass} flex items-center justify-center px-4 sm:px-6 bg-black/60`}
           style={{
             top: 'var(--vv-offset-top, 0px)',
             height: 'var(--vvh, 100dvh)',
@@ -144,15 +146,17 @@ export const PortalDialog: React.FC<PortalDialogProps> = ({
             paddingBottom: isKeyboardOpen
               ? '12px'
               : 'calc(max(var(--sab, 0px), 12px) + var(--admob-banner-height, 0px))',
+            willChange: 'opacity',
           }}
           onClick={onClose}
         >
           <motion.div
             key="portal-dialog-panel"
-            initial={{ scale: 0.95, opacity: 0, y: 10 }}
+            initial={{ scale: 0.96, opacity: 0, y: 8 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
-            exit={{ scale: 0.95, opacity: 0, y: 10 }}
-            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ scale: 0.96, opacity: 0, y: 8 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            style={{ willChange: 'transform, opacity' }}
             className={`w-full ${maxWidthClass} max-h-full overflow-y-auto no-scrollbar ${panelClassName}`}
             onClick={(e) => e.stopPropagation()}
           >

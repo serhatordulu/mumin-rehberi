@@ -13,6 +13,8 @@ interface CountdownTimerProps {
     isLocationRefreshing: boolean;
     onRefreshLocation: () => void;
     onLocationClick: () => void;
+    officialHijriDate?: string | null;
+    currentDateKey?: string;
 }
 
 type TimePhase = 'night' | 'dawn' | 'day' | 'dusk';
@@ -25,7 +27,9 @@ export const CountdownTimer = memo(({
     district,
     isLocationRefreshing,
     onRefreshLocation,
-    onLocationClick
+    onLocationClick,
+    officialHijriDate,
+    currentDateKey
 }: CountdownTimerProps) => {
     const [timeLeft, setTimeLeft] = useState({ h: '00', m: '00', s: '00' });
     const [nextPrayerName, setNextPrayerName] = useState('');
@@ -120,6 +124,46 @@ export const CountdownTimer = memo(({
         return () => clearInterval(timer);
     }, [times, nextDayImsak, locationName]);
 
+    const resolvedHijriDate = useMemo(() => {
+        if (officialHijriDate && officialHijriDate.trim()) {
+            return officialHijriDate.trim();
+        }
+        try {
+            const date = new Date();
+            const formatter = new Intl.DateTimeFormat('tr-TR-u-ca-islamic-umalqura', {
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric'
+            });
+            let formattedDate = formatter.format(date);
+
+            const miladiAylar = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+            const isInvalid = miladiAylar.some(ay => formattedDate.includes(ay));
+
+            if (isInvalid) {
+                const numericFormatter = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', {
+                    day: 'numeric', month: 'numeric', year: 'numeric'
+                });
+                const parts = numericFormatter.formatToParts(date);
+                const d = parts.find(p => p.type === 'day')?.value;
+                const m = parts.find(p => p.type === 'month')?.value;
+                const y = parts.find(p => p.type === 'year')?.value;
+
+                const hicriAylar = [
+                    "Muharrem", "Safer", "Rebiülevvel", "Rebiülahir",
+                    "Cemaziyelevvel", "Cemaziyelahir", "Recep", "Şaban",
+                    "Ramazan", "Şevval", "Zilkade", "Zilhicce"
+                ];
+                if (d && m && y) {
+                    formattedDate = `${d} ${hicriAylar[parseInt(m, 10) - 1]} ${y}`;
+                }
+            }
+            return formattedDate.replace(/AH|Hicri|MÖ|MS/gi, '').trim();
+        } catch {
+            return '';
+        }
+    }, [officialHijriDate, currentDateKey]);
+
     const getPhaseLabel = () => {
         switch (timePhase) {
             case 'dawn': return 'Fecr Vakti';
@@ -148,15 +192,15 @@ export const CountdownTimer = memo(({
             {/* Subtle bottom shadow edge to ground the minimalist glass layer */}
             <div className="absolute inset-x-0 bottom-0 h-20 z-0 bg-gradient-to-t from-[#171916]/35 to-transparent pointer-events-none" />
 
-            {/* Top Location, Refresh & Phase Row */}
-            <div className="relative z-10 flex items-center justify-between gap-2 px-3 sm:px-4 pt-3">
-                <div className="flex items-center gap-1.5 min-w-0">
+            {/* Top Location, Refresh & Phase + Hijri Date Row */}
+            <div className="relative z-10 flex items-start justify-between gap-2 px-3 sm:px-4 pt-3">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <button
                         onClick={onLocationClick}
-                        className="min-h-[44px] px-3 py-1.5 rounded-[8px] arch-glass-pill hover:bg-[#171916]/75 flex items-center gap-2 text-[#ECE7DC] active:scale-[0.98] transition-all min-w-0"
+                        className="min-h-[44px] px-3 py-1.5 rounded-[8px] arch-glass-pill hover:bg-[#171916]/75 flex items-center gap-2 text-[#ECE7DC] active:scale-[0.98] transition-all min-w-0 max-w-full"
                     >
                         <MapPin size={14} className="text-[#CEB57E] shrink-0" />
-                        <span className="text-xs font-medium truncate max-w-[42vw] sm:max-w-[280px] md:max-w-[360px]">{locationName}</span>
+                        <span className="text-xs font-medium truncate max-w-[40vw] sm:max-w-[280px] md:max-w-[360px]">{locationName}</span>
                         <ChevronDown size={14} className="opacity-85 shrink-0" />
                     </button>
 
@@ -172,20 +216,30 @@ export const CountdownTimer = memo(({
                     </button>
                 </div>
 
-                <span className="text-[11px] font-medium text-[#ECE7DC] arch-glass-pill px-2.5 py-1 rounded-[7px] whitespace-nowrap shrink-0">
-                    {getPhaseLabel()}
-                </span>
+                <div className="flex flex-col items-end gap-1 shrink-0 max-w-[46vw] sm:max-w-none">
+                    {resolvedHijriDate && (
+                        <span className="text-[10.5px] font-medium text-[#ECE7DC]/95 arch-glass-pill px-2.5 py-0.5 rounded-[7px] whitespace-nowrap truncate max-w-full">
+                            {resolvedHijriDate}
+                        </span>
+                    )}
+                    <span className="text-[11px] font-medium text-[#ECE7DC] arch-glass-pill px-2.5 py-1 rounded-[7px] whitespace-nowrap">
+                        {getPhaseLabel()}
+                    </span>
+                </div>
             </div>
 
             {/* Bottom Focal Anchor: 12px Blur + Subtle Noise Glassmorphism Readout Layer */}
-            <div className="relative z-10 mx-2.5 sm:mx-3.5 mb-2.5 sm:mb-3.5 mt-14 sm:mt-20 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-[7px] arch-glass-panel flex items-end justify-between gap-3">
+            <div className="relative z-10 mx-2.5 sm:mx-3.5 mb-2.5 sm:mb-3.5 mt-12 sm:mt-16 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-[7px] arch-glass-panel flex items-start justify-between gap-3">
                 <div className="min-w-0">
                     <p className="text-[11px] text-[#E2DBD0] font-medium mb-0.5 truncate">
-                        Sıradaki vakit{nextPrayerTime ? ` · ${nextPrayerTime}` : ''} · {activeMosque.name}
+                        Sıradaki vakit{nextPrayerTime ? ` · ${nextPrayerTime}` : ''}
                     </p>
                     <h2 className="font-display text-[clamp(1.375rem,5.5vw,1.75rem)] font-medium text-[#FAF8F4] tracking-tight leading-none truncate">
                         {nextPrayerName || '—'}
                     </h2>
+                    <p className="text-[11px] text-[#CEB57E]/95 font-medium mt-1.5 truncate">
+                        {activeMosque.name}
+                    </p>
                 </div>
 
                 <div className="text-right shrink-0">

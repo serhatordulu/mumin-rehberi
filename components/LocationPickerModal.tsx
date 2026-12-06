@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Loader2, Navigation, X, Search, ChevronLeft, MapPin, Clock, AlertTriangle, Lock, RefreshCcw, AppIcon } from './Icons';
 import { TURKEY_CITIES, City, normalizeTurkishSearch } from '../data/turkey_data';
 import { DiyanetDistrict, LocationIssueReason } from '../types';
 import { fetchDiyanetDistricts } from '../services/prayerService';
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet } from './PortalOverlay';
+
+const SORTED_TURKEY_CITIES = [...TURKEY_CITIES].sort((a, b) => a.name.localeCompare(b.name, 'tr'));
 
 interface LocationPickerModalProps {
   isOpen: boolean;
@@ -116,36 +118,43 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
   const normalizedQuery = normalizeTurkishSearch(searchTerm);
 
-  const sortedAllCities = [...TURKEY_CITIES].sort((a, b) => a.name.localeCompare(b.name, 'tr'));
-
-  const startsWithCities = normalizedQuery
-    ? sortedAllCities.filter((c) => normalizeTurkishSearch(c.name).startsWith(normalizedQuery))
-    : sortedAllCities;
-
-  const containsOnlyCities = normalizedQuery
-    ? sortedAllCities.filter((c) => {
-        const norm = normalizeTurkishSearch(c.name);
-        return !norm.startsWith(normalizedQuery) && norm.includes(normalizedQuery);
-      })
-    : [];
-
-  const primaryMatchedCities =
-    normalizedQuery && startsWithCities.length === 0 ? containsOnlyCities : startsWithCities;
-  const secondaryMatchedCities =
-    normalizedQuery && startsWithCities.length > 0 ? containsOnlyCities : [];
-
-  const filteredDistricts = districts
-    .filter((d) => normalizeTurkishSearch(d.name).includes(normalizedQuery))
-    .sort((a, b) => {
-      if (normalizedQuery) {
-        const aStarts = normalizeTurkishSearch(a.name).startsWith(normalizedQuery) ? 0 : 1;
-        const bStarts = normalizeTurkishSearch(b.name).startsWith(normalizedQuery) ? 0 : 1;
-        if (aStarts !== bStarts) return aStarts - bStarts;
+  const { primaryMatchedCities, secondaryMatchedCities } = useMemo(() => {
+    if (!isOpen) {
+      return { primaryMatchedCities: [] as City[], secondaryMatchedCities: [] as City[] };
+    }
+    if (!normalizedQuery) {
+      return { primaryMatchedCities: SORTED_TURKEY_CITIES, secondaryMatchedCities: [] as City[] };
+    }
+    const startsWith: City[] = [];
+    const containsOnly: City[] = [];
+    for (const c of SORTED_TURKEY_CITIES) {
+      const norm = normalizeTurkishSearch(c.name);
+      if (norm.startsWith(normalizedQuery)) {
+        startsWith.push(c);
+      } else if (norm.includes(normalizedQuery)) {
+        containsOnly.push(c);
       }
-      if (a.isCenter && !b.isCenter) return -1;
-      if (!a.isCenter && b.isCenter) return 1;
-      return a.name.localeCompare(b.name, 'tr');
-    });
+    }
+    return startsWith.length === 0
+      ? { primaryMatchedCities: containsOnly, secondaryMatchedCities: [] as City[] }
+      : { primaryMatchedCities: startsWith, secondaryMatchedCities: containsOnly };
+  }, [isOpen, normalizedQuery]);
+
+  const filteredDistricts = useMemo(() => {
+    if (!isOpen || modalView !== 'districts') return [];
+    return districts
+      .filter((d) => normalizeTurkishSearch(d.name).includes(normalizedQuery))
+      .sort((a, b) => {
+        if (normalizedQuery) {
+          const aStarts = normalizeTurkishSearch(a.name).startsWith(normalizedQuery) ? 0 : 1;
+          const bStarts = normalizeTurkishSearch(b.name).startsWith(normalizedQuery) ? 0 : 1;
+          if (aStarts !== bStarts) return aStarts - bStarts;
+        }
+        if (a.isCenter && !b.isCenter) return -1;
+        if (!a.isCenter && b.isCenter) return 1;
+        return a.name.localeCompare(b.name, 'tr');
+      });
+  }, [isOpen, modalView, districts, normalizedQuery]);
 
   const isSearchHighlighted = Boolean(
     (highlightSearch || issueReason) && modalView === 'cities' && !hasTyped && !searchTerm

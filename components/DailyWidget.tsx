@@ -40,13 +40,11 @@ const DAILY_INFO = [
 const STORY_DURATION_MS = 3500;
 
 interface DailyWidgetProps {
-  officialHijriDate?: string | null;
   currentDateKey?: string;
 }
 
-export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, currentDateKey }) => {
+export const DailyWidget: React.FC<DailyWidgetProps> = ({ currentDateKey }) => {
   const { vibrationEnabled, registerBackHandler, setActiveTab, setShowMenu } = useApp();
-  const [hijriDate, setHijriDate] = useState("");
   const [storyItems, setStoryItems] = useState<typeof DAILY_INFO>([]);
   const [showStory, setShowStory] = useState(false);
   const [activeStoryIndex, setActiveStoryIndex] = useState(0);
@@ -55,6 +53,9 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
   const [isChromeHidden, setIsChromeHidden] = useState(false);
   const [dragY, setDragY] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [isStoryWatched, setIsStoryWatched] = useState(false);
+
+  const storyDayKey = currentDateKey || new Date().toLocaleDateString('en-CA');
 
   const progressRef = useRef(0);
   const lastTickRef = useRef<number | null>(null);
@@ -147,56 +148,30 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
   };
 
   useEffect(() => {
-    const updateHijriDate = () => {
-      if (officialHijriDate) {
-        setHijriDate(officialHijriDate.trim());
-        return;
-      }
-
-      try {
-        const date = new Date();
-        const formatter = new Intl.DateTimeFormat('tr-TR-u-ca-islamic-umalqura', {
-          day: 'numeric',
-          month: 'long',
-          year: 'numeric'
-        });
-        let formattedDate = formatter.format(date);
-
-        const miladiAylar = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
-        const isInvalid = miladiAylar.some(ay => formattedDate.includes(ay));
-
-        if (isInvalid) {
-          const numericFormatter = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', {
-            day: 'numeric', month: 'numeric', year: 'numeric'
-          });
-          const parts = numericFormatter.formatToParts(date);
-          const d = parts.find(p => p.type === 'day')?.value;
-          const m = parts.find(p => p.type === 'month')?.value;
-          const y = parts.find(p => p.type === 'year')?.value;
-
-          const hicriAylar = [
-            "Muharrem", "Safer", "Rebiülevvel", "Rebiülahir",
-            "Cemaziyelevvel", "Cemaziyelahir", "Recep", "Şaban",
-            "Ramazan", "Şevval", "Zilkade", "Zilhicce"
-          ];
-          if (d && m && y) {
-            formattedDate = `${d} ${hicriAylar[parseInt(m, 10) - 1]} ${y}`;
-          }
-        }
-        setHijriDate(formattedDate.replace(/AH|Hicri|MÖ|MS/gi, '').trim());
-      } catch {
-        setHijriDate("");
-      }
-    };
-    updateHijriDate();
-
     const dayOfYear = Math.floor((new Date().getTime() - new Date(new Date().getFullYear(), 0, 0).getTime()) / 1000 / 60 / 60 / 24);
     setStoryItems([
       DAILY_INFO[dayOfYear % DAILY_INFO.length],
       DAILY_INFO[(dayOfYear + 5) % DAILY_INFO.length],
       DAILY_INFO[(dayOfYear + 11) % DAILY_INFO.length]
     ]);
-  }, [officialHijriDate, currentDateKey]);
+    try {
+      setIsStoryWatched(localStorage.getItem('daily_story_watched') === storyDayKey);
+    } catch {
+      setIsStoryWatched(false);
+    }
+  }, [currentDateKey, storyDayKey]);
+
+  useEffect(() => {
+    if (!showStory || storyItems.length === 0) return;
+    if (activeStoryIndex >= storyItems.length - 1) {
+      setIsStoryWatched(true);
+      try {
+        localStorage.setItem('daily_story_watched', storyDayKey);
+      } catch {
+        // Storage unavailable
+      }
+    }
+  }, [showStory, activeStoryIndex, storyItems.length, storyDayKey]);
 
   const goNextStory = useCallback((fromPointerTap = false) => {
     progressRef.current = 0;
@@ -397,7 +372,13 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
         disabled={showStory}
         className="w-full text-left limestone-surface bg-warm-50/90 dark:bg-slate-900/90 backdrop-blur-[12px] border border-limestone-200/10 rounded-[10px] p-3.5 flex items-center gap-3.5 arch-soft-shadow active:scale-[0.99] transition-all hover:border-emerald-500/45"
       >
-        <div className="w-16 h-16 rounded-full p-[2px] bg-gradient-to-tr from-emerald-500 via-teal-400 to-amber-400 shrink-0">
+        <div
+          className={`w-16 h-16 rounded-full p-[2px] shrink-0 transition-all duration-300 ${
+            isStoryWatched
+              ? 'bg-slate-300/85 dark:bg-slate-700/85 opacity-80'
+              : 'bg-gradient-to-tr from-emerald-500 via-teal-400 to-amber-400'
+          }`}
+        >
           <div className="w-full h-full rounded-full overflow-hidden border-2 border-white dark:border-slate-900 bg-warm-100 dark:bg-slate-800">
             <img
               src={STORY_MOSQUE_BACKDROPS[0].src}
@@ -411,8 +392,6 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mb-1 truncate">
             <span className="font-medium text-emerald-700 dark:text-emerald-400">Günün Hikmeti</span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">{hijriDate || todayGregorian}</span>
           </div>
 
           <p className="font-display text-sm font-medium text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
@@ -519,7 +498,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
                     </span>
                   </div>
                   <p className="text-[11px] text-white/75 truncate drop-shadow-sm">
-                    {currentStory.type} · {hijriDate || todayGregorian}
+                    {currentStory.type} · {todayGregorian}
                   </p>
                 </div>
               </div>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { AppTab, ThemeMode, Coordinates, LocationState, SavedLocationEntry, LocationIssueReason } from '../types';
 import { TURKEY_CITIES, City, normalizeTurkishSearch, findNearestCity } from '../data/turkey_data';
 import { fetchDiyanetDistricts } from '../services/prayerService';
@@ -127,14 +127,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return true;
     });
 
-    const setVibrationEnabled = (enabled: boolean) => {
+    const setVibrationEnabled = useCallback((enabled: boolean) => {
         setVibrationEnabledState(enabled);
         try {
             localStorage.setItem('vibration_enabled', enabled.toString());
         } catch {
             // Storage unavailable
         }
-    };
+    }, []);
 
     // Theme State
     const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
@@ -472,7 +472,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
     }, [saveAndApplyLocation, handleLocationFailure]);
 
-    const setManualLocation = async (city: City, district: string, diyanetDistrictId?: string) => {
+    const setManualLocation = useCallback(async (city: City, district: string, diyanetDistrictId?: string) => {
         setLocation(prev => ({ ...prev, loading: true, error: null }));
 
         const cleanDistrict = district.replace(/\s*\(Merkez\)$/i, '').trim();
@@ -570,9 +570,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } finally {
             clearTimeout(timer);
         }
-    };
+    }, [saveAndApplyLocation]);
 
-    const selectRecentLocation = (entry: SavedLocationEntry) => {
+    const selectRecentLocation = useCallback((entry: SavedLocationEntry) => {
         saveAndApplyLocation({
             name: entry.name,
             city: entry.city,
@@ -609,7 +609,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 })
                 .catch(() => { /* Keep coordinate fallback */ });
         }
-    };
+    }, [saveAndApplyLocation]);
 
     useEffect(() => {
         let savedLocation: string | null = null;
@@ -665,31 +665,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
     }, [getUserLocation, saveAndApplyLocation]);
 
-    const setThemeMode = (mode: ThemeMode) => setThemeModeState(mode);
+    const setThemeMode = useCallback((mode: ThemeMode) => setThemeModeState(mode), []);
+    const refreshLocation = useCallback(() => getUserLocation(false), [getUserLocation]);
+
+    const contextValue = useMemo<AppContextType>(() => ({
+        activeTab,
+        setActiveTab,
+        showMenu,
+        setShowMenu,
+        themeMode,
+        setThemeMode,
+        isOnline,
+        isKeyboardOpen,
+        location,
+        recentLocations,
+        refreshLocation,
+        setManualLocation,
+        selectRecentLocation,
+        locationPickerOpen,
+        locationIssueReason,
+        locationPickerSubtitle,
+        locationPickerHighlightSearch,
+        openLocationPicker,
+        closeLocationPicker,
+        vibrationEnabled,
+        setVibrationEnabled,
+        registerBackHandler,
+        triggerBackHandler
+    }), [
+        activeTab,
+        showMenu,
+        themeMode,
+        setThemeMode,
+        isOnline,
+        isKeyboardOpen,
+        location,
+        recentLocations,
+        refreshLocation,
+        setManualLocation,
+        selectRecentLocation,
+        locationPickerOpen,
+        locationIssueReason,
+        locationPickerSubtitle,
+        locationPickerHighlightSearch,
+        openLocationPicker,
+        closeLocationPicker,
+        vibrationEnabled,
+        setVibrationEnabled,
+        registerBackHandler,
+        triggerBackHandler
+    ]);
 
     return (
-        <AppContext.Provider value={{
-            activeTab, setActiveTab,
-            showMenu, setShowMenu,
-            themeMode, setThemeMode,
-            isOnline,
-            isKeyboardOpen,
-            location,
-            recentLocations,
-            refreshLocation: () => getUserLocation(false),
-            setManualLocation,
-            selectRecentLocation,
-            locationPickerOpen,
-            locationIssueReason,
-            locationPickerSubtitle,
-            locationPickerHighlightSearch,
-            openLocationPicker,
-            closeLocationPicker,
-            vibrationEnabled,
-            setVibrationEnabled,
-            registerBackHandler,
-            triggerBackHandler
-        }}>
+        <AppContext.Provider value={contextValue}>
             {children}
         </AppContext.Provider>
     );
