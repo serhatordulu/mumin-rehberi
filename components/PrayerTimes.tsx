@@ -1,8 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { AppTab } from '../types';
 import {
     Bell, BellOff, X, Check, AlertTriangle, MapPin, RefreshCcw,
-    BookOpen, Book, Hand, Headphones, AppIcon, Lock
+    AppIcon, Lock
 } from './Icons';
 import { DailyWidget } from './DailyWidget';
 import { useApp } from '../contexts/AppContext';
@@ -27,11 +26,6 @@ const ALARM_OPTIONS = [
 const PrayerTimesSkeleton = () => (
     <div className="h-full p-4 sm:p-5 space-y-4">
         <div className="h-[212px] sm:h-[252px] rounded-[10px] bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
-        <div className="grid grid-cols-2 min-[350px]:grid-cols-4 gap-2 sm:gap-3">
-            {[1, 2, 3, 4].map(i => (
-                <div key={i} className="h-[68px] rounded-[10px] bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
-            ))}
-        </div>
         <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3">
             {[1, 2, 3, 4, 5, 6].map(i => (
                 <div key={i} className="h-[96px] bg-warm-100 dark:bg-slate-900 rounded-[10px] skeleton-shimmer" />
@@ -41,7 +35,7 @@ const PrayerTimesSkeleton = () => (
 );
 
 export const PrayerTimes: React.FC = () => {
-  const { setActiveTab, vibrationEnabled, location, refreshLocation, openLocationPicker, registerBackHandler } = useApp();
+  const { vibrationEnabled, location, refreshLocation, openLocationPicker, registerBackHandler } = useApp();
 
   const { times, nextDayImsak, hijriDate, loading: timesLoading, error: timesError, currentDateKey } = usePrayerTimes(
     location.coords,
@@ -265,30 +259,6 @@ export const PrayerTimes: React.FC = () => {
           })
         }
       />
-
-      {/* 2. Quick Access Control Strip (Limestone Textured Architectural Slabs) */}
-      <div className="grid grid-cols-2 min-[350px]:grid-cols-4 gap-2 sm:gap-3 shrink-0">
-        {[
-          { id: 'kuran', label: "Kur'an", icon: BookOpen, tab: AppTab.QURAN },
-          { id: 'hadis', label: "Hadis", icon: Book, tab: AppTab.HADITH },
-          { id: 'dua', label: "Dualar", icon: Hand, tab: AppTab.DUA },
-          { id: 'sesli', label: "Sesli", icon: Headphones, tab: AppTab.AUDIO_QURAN }
-        ].map((link) => (
-          <button
-            key={link.id}
-            onClick={() => {
-              setActiveTab(link.tab);
-              if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
-            }}
-            className="min-h-[64px] sm:min-h-[72px] flex flex-col items-center justify-center gap-1.5 limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 rounded-[10px] px-2 py-2.5 arch-soft-shadow active:scale-[0.97] transition-all hover:border-emerald-500/45"
-          >
-            <AppIcon icon={link.icon} size={18} className="text-emerald-700 dark:text-emerald-400" />
-            <span className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
-              {link.label}
-            </span>
-          </button>
-        ))}
-      </div>
 
       {location.error && (
         <div className="p-3.5 rounded-[10px] bg-amber-50/95 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 shrink-0 space-y-2.5">
