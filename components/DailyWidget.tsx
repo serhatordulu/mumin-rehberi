@@ -64,9 +64,49 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
   const isDraggingDownRef = useRef(false);
   const pointerStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const storyContainerRef = useRef<HTMLDivElement>(null);
+  const ghostClickCleanupRef = useRef<(() => void) | null>(null);
 
-  const closeStory = useCallback(() => {
+  const installGhostClickShield = useCallback((durationMs = 320) => {
+    ghostClickCleanupRef.current?.();
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('click', blockGhostClick, true);
+      window.clearTimeout(timerId);
+      if (ghostClickCleanupRef.current === cleanup) {
+        ghostClickCleanupRef.current = null;
+      }
+    };
+
+    const blockGhostClick = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      cleanup();
+    };
+
+    window.addEventListener('click', blockGhostClick, true);
+    const timerId = window.setTimeout(cleanup, durationMs);
+    ghostClickCleanupRef.current = cleanup;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      ghostClickCleanupRef.current?.();
+    };
+  }, []);
+
+  const closeStory = useCallback((options?: { swallowNextClick?: boolean; shieldDurationMs?: number }) => {
+    const hadActivePointer = pointerStartRef.current !== null;
+    if (options?.swallowNextClick || hadActivePointer) {
+      installGhostClickShield(options?.shieldDurationMs ?? 320);
+    }
     if (holdTimeoutRef.current) clearTimeout(holdTimeoutRef.current);
+    pointerStartRef.current = null;
+    isLongHoldRef.current = false;
+    isDraggingDownRef.current = false;
     setShowStory(false);
     setActiveStoryIndex(0);
     setIsPaused(false);
@@ -77,7 +117,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
     setShowMenu(false);
     setActiveTab(AppTab.HOME);
     window.dispatchEvent(new CustomEvent('scroll-home-top'));
-  }, [setActiveTab, setShowMenu]);
+  }, [installGhostClickShield, setActiveTab, setShowMenu]);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('story-fullscreen-change', { detail: { active: showStory } }));
@@ -158,14 +198,14 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
     ]);
   }, [officialHijriDate, currentDateKey]);
 
-  const goNextStory = useCallback(() => {
+  const goNextStory = useCallback((fromPointerTap = false) => {
     progressRef.current = 0;
     setProgress(0);
     if (activeStoryIndex < storyItems.length - 1) {
       setActiveStoryIndex(prev => prev + 1);
       if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
     } else {
-      closeStory();
+      closeStory({ swallowNextClick: fromPointerTap, shieldDurationMs: 320 });
     }
   }, [activeStoryIndex, storyItems.length, vibrationEnabled, closeStory]);
 
@@ -304,7 +344,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
       const deltaY = start ? e.clientY - start.y : 0;
       isDraggingDownRef.current = false;
       if (deltaY > 85) {
-        closeStory();
+        closeStory({ swallowNextClick: true, shieldDurationMs: 140 });
         return;
       }
       setDragY(0);
@@ -330,7 +370,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
     if (relX < 0.3) {
       goPrevStory();
     } else {
-      goNextStory();
+      goNextStory(true);
     }
   };
 
@@ -352,7 +392,9 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
   return (
     <>
       <button
+        type="button"
         onClick={handleOpenStory}
+        disabled={showStory}
         className="w-full text-left limestone-surface bg-warm-50/90 dark:bg-slate-900/90 backdrop-blur-[12px] border border-limestone-200/10 rounded-[10px] p-3.5 flex items-center gap-3.5 arch-soft-shadow active:scale-[0.99] transition-all hover:border-emerald-500/45"
       >
         <div className="w-16 h-16 rounded-full p-[2px] bg-gradient-to-tr from-emerald-500 via-teal-400 to-amber-400 shrink-0">
@@ -425,6 +467,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
             <div
               className="flex items-center gap-1.5 pb-2.5"
               onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
             >
               {storyItems.map((_, idx) => {
                 const widthPercent =
@@ -484,7 +527,9 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
               <button
                 type="button"
                 onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
                 onClick={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
                   closeStory();
                 }}
@@ -522,6 +567,7 @@ export const DailyWidget: React.FC<DailyWidgetProps> = ({ officialHijriDate, cur
               isChromeHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
             onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
           >
             <button
               type="button"
