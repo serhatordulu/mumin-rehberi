@@ -33,31 +33,19 @@ import { useApp } from '../contexts/AppContext';
 import { PortalDialog, PortalSheet } from './PortalOverlay';
 import { NotificationService } from '../services/notificationService';
 import { exportUserDataBackup, restoreUserDataFromJson } from '../services/backupService';
+import {
+    RANKS,
+    UserStats,
+    DailyTaskItem as Task,
+    syncDailyLoginStreak,
+    ensureTodayDailyTasks,
+    resetAllUserStats,
+    emitStatsUpdated,
+} from '../services/statsService';
+import { loadCustomDuas, syncCustomDuaReminders } from '../services/duaReminderService';
 
 interface ProfileProps {
     onBack: () => void;
-}
-
-interface UserStats {
-    totalZikir: number;
-    totalPrayers: number;
-    streak: number;
-    xp: number;
-    level: number;
-    lastLogin: string;
-    quizCorrect: number;
-    kazaPaid: number;
-    pagesRead: number;
-}
-
-interface Task {
-    id: number;
-    text: string;
-    target: number;
-    current: number;
-    type: 'zikir' | 'prayer' | 'quiz' | 'read' | 'kaza';
-    xpReward: number;
-    completed: boolean;
 }
 
 interface Badge {
@@ -68,39 +56,6 @@ interface Badge {
     tone: 'emerald' | 'gold';
     condition: (stats: UserStats) => boolean;
 }
-
-const RANKS = [
-    { level: 1, name: "Başlangıç", minXp: 0 },
-    { level: 2, name: "Öğrenci", minXp: 200 },
-    { level: 3, name: "Gönüllü", minXp: 500 },
-    { level: 4, name: "Gayretli", minXp: 1000 },
-    { level: 5, name: "Müdavim", minXp: 2000 },
-    { level: 6, name: "Tutarlı", minXp: 3500 },
-    { level: 7, name: "Samimi", minXp: 5500 },
-    { level: 8, name: "Güvenilir", minXp: 8000 },
-    { level: 9, name: "Bilge", minXp: 11000 },
-    { level: 10, name: "Örnek", minXp: 15000 },
-    { level: 11, name: "Rehber", minXp: 20000 },
-    { level: 12, name: "Üstad", minXp: 30000 }
-];
-
-const TASK_POOL: Omit<Task, 'current' | 'completed'>[] = [
-    { id: 101, text: "100 Defa Zikir Çek", target: 100, type: 'zikir', xpReward: 50 },
-    { id: 102, text: "33 Defa Sübhanallah", target: 33, type: 'zikir', xpReward: 25 },
-    { id: 103, text: "33 Defa Elhamdülillah", target: 33, type: 'zikir', xpReward: 25 },
-    { id: 104, text: "33 Defa Allahu Ekber", target: 33, type: 'zikir', xpReward: 25 },
-    { id: 105, text: "99 Defa Kelime-i Tevhid", target: 99, type: 'zikir', xpReward: 75 },
-    { id: 201, text: "2 Vakit Namazı İşaretle", target: 2, type: 'prayer', xpReward: 40 },
-    { id: 202, text: "5 Vakit Namazı Tamamla", target: 5, type: 'prayer', xpReward: 150 },
-    { id: 203, text: "Sabah Namazını Kıl", target: 1, type: 'prayer', xpReward: 50 },
-    { id: 301, text: "Bilgi Yarışmasında 3 Doğru Yap", target: 3, type: 'quiz', xpReward: 60 },
-    { id: 302, text: "Bilgi Yarışmasında 10 Doğru Yap", target: 10, type: 'quiz', xpReward: 200 },
-    { id: 401, text: "Bir Kaza Namazı Öde", target: 1, type: 'kaza', xpReward: 50 },
-    { id: 501, text: "Kütüphaneden Bir Kıssa Oku", target: 1, type: 'read', xpReward: 30 },
-    { id: 601, text: "Günlük Program: 1 Sayfa Kur'an Oku", target: 1, type: 'read', xpReward: 40 },
-    { id: 602, text: "Günlük Program: 1 Hadis Öğren", target: 1, type: 'quiz', xpReward: 20 },
-    { id: 603, text: "Günlük Program: 100 Salavat Çek", target: 100, type: 'zikir', xpReward: 60 }
-];
 
 const ALL_BADGES: Badge[] = [
     { id: 'first_step', name: "İlk Adım", description: "Uygulamaya ilk giriş ve başlangıç.", icon: Zap, tone: 'gold', condition: (s) => s.xp > 0 },
@@ -176,107 +131,16 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
 
     const loadData = () => {
         if (typeof window === 'undefined') return;
-
-        const defaultStats: UserStats = {
-            totalZikir: 0,
-            totalPrayers: 0,
-            streak: 1,
-            xp: 0,
-            level: 1,
-            lastLogin: new Date().toDateString(),
-            quizCorrect: 0,
-            kazaPaid: 0,
-            pagesRead: 0
-        };
-
-        let currentStats: UserStats = { ...defaultStats };
-        try {
-            const savedStats = localStorage.getItem('user_stats');
-            if (savedStats) {
-                currentStats = { ...defaultStats, ...JSON.parse(savedStats) };
-            }
-        } catch {
-            // Ignore malformed user_stats
-        }
-
-        if (currentStats.quizCorrect === undefined) currentStats.quizCorrect = 0;
-        if (currentStats.kazaPaid === undefined) currentStats.kazaPaid = 0;
-        if (currentStats.pagesRead === undefined) currentStats.pagesRead = 0;
-        if ((currentStats as any).totalDaysActive === undefined) {
-            (currentStats as any).totalDaysActive = 1;
-        }
-
-        const now = new Date();
-        const today = now.toDateString();
-        if (currentStats.lastLogin !== today) {
-            const last = new Date(currentStats.lastLogin);
-            if (!Number.isNaN(last.getTime())) {
-                const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-                const lastMidnight = new Date(last.getFullYear(), last.getMonth(), last.getDate()).getTime();
-                const diff = Math.round((todayMidnight - lastMidnight) / (1000 * 60 * 60 * 24));
-
-                if (diff === 1) currentStats.streak += 1;
-                else if (diff > 1) currentStats.streak = 1;
-            } else {
-                currentStats.streak = 1;
-            }
-
-            (currentStats as any).totalDaysActive += 1;
-            currentStats.lastLogin = today;
-            localStorage.setItem('user_stats', JSON.stringify(currentStats));
-        }
-
-        const currentLevelObj = RANKS.slice().reverse().find(l => currentStats.xp >= l.minXp) || RANKS[0];
-        currentStats.level = currentLevelObj.level;
-
+        const currentStats = syncDailyLoginStreak();
         setStats(currentStats);
-
-        const savedTasksDate = localStorage.getItem('tasks_date');
-        const savedTasks = localStorage.getItem('daily_tasks');
-
-        let parsedSavedTasks: Task[] | null = null;
-        if (savedTasks && savedTasksDate === today) {
-            try {
-                const parsed = JSON.parse(savedTasks);
-                if (Array.isArray(parsed)) parsedSavedTasks = parsed;
-            } catch {
-                parsedSavedTasks = null;
-            }
-        }
-
-        if (!parsedSavedTasks) {
-            const regularTasks = TASK_POOL.filter(t => t.id < 600);
-            const routineTasks = TASK_POOL.filter(t => t.id >= 600);
-            const shuffled = [...regularTasks].sort(() => 0.5 - Math.random());
-
-            const selectedTasks = [...shuffled.slice(0, 2), ...routineTasks].map((t) => ({
-                ...t,
-                current: 0,
-                completed: false
-            }));
-
-            setTasks(selectedTasks as Task[]);
-            localStorage.setItem('tasks_date', today);
-            localStorage.setItem('daily_tasks', JSON.stringify(selectedTasks));
-        } else {
-            setTasks(parsedSavedTasks);
-        }
+        setTasks(ensureTodayDailyTasks(false));
     };
 
     const handleResetConfirm = () => {
         if (typeof window === 'undefined') return;
         if (vibrationEnabled && navigator.vibrate) navigator.vibrate([50, 50, 50]);
 
-        localStorage.removeItem('user_stats');
-        localStorage.removeItem('daily_tasks');
-        localStorage.removeItem('tasks_date');
-        localStorage.removeItem('zikir_count');
-        localStorage.removeItem('zikir_target');
-        localStorage.removeItem('kaza_counts');
-
-        const today = new Date().toDateString();
-        localStorage.removeItem(`completed_prayers_${today}`);
-
+        resetAllUserStats();
         setShowResetModal(false);
         loadData();
     };
@@ -304,6 +168,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
         const newStats = { ...stats, pagesRead: (stats.pagesRead || 0) + 1 };
         setStats(newStats);
         localStorage.setItem('user_stats', JSON.stringify(newStats));
+        emitStatsUpdated();
     };
 
     const handleToggleDailyEngagement = async () => {
@@ -385,7 +250,11 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                 setVibrationEnabled(result.data.vibration_enabled !== 'false');
             }
             setDailyEngagementEnabled(NotificationService.isDailyEngagementEnabled());
+            if (isNativePlatform && result.data.custom_duas_v1) {
+                syncCustomDuaReminders(loadCustomDuas(), false).catch(() => {});
+            }
             loadData();
+            emitStatsUpdated();
 
             if (vibrationEnabled && navigator.vibrate) navigator.vibrate([25, 25]);
             setFeedbackDialog({

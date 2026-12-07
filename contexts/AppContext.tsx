@@ -89,6 +89,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const [isOnline, setIsOnline] = useState(navigator.onLine);
     const isKeyboardOpen = useKeyboardViewport();
     const backHandlersRef = useRef<Array<{ id: string; handler: () => boolean }>>([]);
+    const locationRequestIdRef = useRef(0);
 
     const registerBackHandler = useCallback((id: string, handler: () => boolean) => {
         backHandlersRef.current = [
@@ -431,6 +432,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, [openLocationPicker]);
 
     const getUserLocation = useCallback(async (isInitialLoad = false) => {
+        const reqId = ++locationRequestIdRef.current;
+
         setLocation(prev => ({
             ...prev,
             loading: true,
@@ -440,6 +443,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
 
         if (!navigator.geolocation) {
+            if (reqId !== locationRequestIdRef.current) return;
             handleLocationFailure(
                 'unsupported',
                 'Cihazınız konum özelliğini desteklemiyor. Şehrinizi aşağıdan seçebilirsiniz.',
@@ -450,8 +454,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         navigator.geolocation.getCurrentPosition(
             async (position) => {
+                if (reqId !== locationRequestIdRef.current) return;
                 const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
                 const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
+                if (reqId !== locationRequestIdRef.current) return;
                 saveAndApplyLocation({
                     ...resolved,
                     coords,
@@ -465,6 +471,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 setLocationPickerOpen(false);
             },
             (err) => {
+                if (reqId !== locationRequestIdRef.current) return;
                 const { reason, message } = mapGeolocationError(err);
                 handleLocationFailure(reason, message, isInitialLoad);
             },
@@ -473,6 +480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, [saveAndApplyLocation, handleLocationFailure]);
 
     const setManualLocation = useCallback(async (city: City, district: string, diyanetDistrictId?: string) => {
+        const reqId = ++locationRequestIdRef.current;
         setLocation(prev => ({ ...prev, loading: true, error: null }));
 
         const cleanDistrict = district.replace(/\s*\(Merkez\)$/i, '').trim();
@@ -491,6 +499,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 // Keep fallback
             }
         }
+
+        if (reqId !== locationRequestIdRef.current) return false;
 
         if (isCenter) {
             const coords = { latitude: city.latitude, longitude: city.longitude };
@@ -522,6 +532,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
             if (!response.ok) throw new Error('Geocoding failed');
             const data = await response.json();
+            if (reqId !== locationRequestIdRef.current) return false;
             const parsedLat = Array.isArray(data) && data.length > 0 && data[0] ? parseFloat(data[0].lat) : NaN;
             const parsedLon = Array.isArray(data) && data.length > 0 && data[0] ? parseFloat(data[0].lon) : NaN;
             const coords =
@@ -550,6 +561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setLocationPickerHighlightSearch(false);
             return true;
         } catch {
+            if (reqId !== locationRequestIdRef.current) return false;
             const fallbackCoords = { latitude: city.latitude, longitude: city.longitude };
             const fullName = `${cleanDistrict}, ${city.name}`;
             saveAndApplyLocation({
@@ -573,6 +585,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, [saveAndApplyLocation]);
 
     const selectRecentLocation = useCallback((entry: SavedLocationEntry) => {
+        const reqId = ++locationRequestIdRef.current;
+
         saveAndApplyLocation({
             name: entry.name,
             city: entry.city,
@@ -596,6 +610,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 entry.city
             )
                 .then((resolved) => {
+                    if (reqId !== locationRequestIdRef.current) return;
                     if (resolved.diyanetDistrictId) {
                         saveAndApplyLocation({
                             ...resolved,
@@ -642,10 +657,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
                 // Eski sürümden kalan kayıtlarda diyanetDistrictId yoksa arka planda eşleştir
                 if (!loc.diyanetDistrictId && loc.coords) {
+                    const initReqId = locationRequestIdRef.current;
                     const guessProvince = loc.city || (loc.name?.includes(',') ? loc.name.split(',')[1]?.trim() : loc.name?.replace(/\s*\(.*\)/, '').trim());
                     const guessDistrict = loc.district || (loc.name?.includes(',') ? loc.name.split(',')[0]?.trim() : '');
                     resolveDiyanetIdsForCoords(loc.coords.latitude, loc.coords.longitude, guessDistrict, guessProvince)
                         .then((resolved) => {
+                            if (initReqId !== locationRequestIdRef.current) return;
                             if (resolved.diyanetDistrictId) {
                                 saveAndApplyLocation({
                                     ...resolved,

@@ -13,6 +13,7 @@ import {
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
 import { PortalDialog } from './PortalOverlay';
+import { launchExternalUri } from '../services/ratingService';
 
 interface GeminiAssistantProps {
   onBack: () => void;
@@ -379,7 +380,9 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
     ].join('\n');
 
     const mailtoUrl = `mailto:serhatordulu83@gmail.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    window.location.href = mailtoUrl;
+    if (!launchExternalUri(mailtoUrl, false)) {
+      handleCopyMessage(body, idx);
+    }
   };
 
   const confirmClearChat = () => {

@@ -278,7 +278,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
     // Main Title
     ctx.globalAlpha = 1;
     ctx.fillStyle = activeTheme.titleColor;
-    ctx.font = '600 62px "Playfair Display", Georgia, serif';
+    ctx.font = '600 62px "Fraunces", Georgia, serif';
     const titleLines = wrapCanvasText(ctx, cardTitle.trim() || activeOccasion.defaultTitle, 820);
     let cursorY = 430;
     for (const line of titleLines) {
@@ -310,7 +310,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
     if (senderName.trim()) {
       ctx.globalAlpha = 0.92;
       ctx.fillStyle = activeTheme.accentColor;
-      ctx.font = '600 34px "Playfair Display", Georgia, serif';
+      ctx.font = '600 34px "Fraunces", Georgia, serif';
       ctx.fillText(`— ${senderName.trim()}`, canvas.width / 2, 1140);
     }
 

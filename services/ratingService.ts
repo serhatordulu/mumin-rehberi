@@ -109,20 +109,37 @@ export const dismissAppRating = () => {
   });
 };
 
+export const launchExternalUri = (url: string, newTab = true): boolean => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    if (newTab) {
+      link.target = '_blank';
+    }
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export const openPlayStoreListing = () => {
   if (typeof window === 'undefined') return;
   if (Capacitor.isNativePlatform()) {
-    try {
-      window.location.href = PLAY_STORE_MARKET_URL;
+    const launched = launchExternalUri(PLAY_STORE_MARKET_URL, false);
+    if (launched) {
       setTimeout(() => {
         if (document.visibilityState === 'visible') {
-          window.open(PLAY_STORE_WEB_URL, '_blank', 'noopener,noreferrer');
+          launchExternalUri(PLAY_STORE_WEB_URL, true);
         }
       }, 900);
       return;
-    } catch {
-      // Fallback to HTTPS listing below
     }
   }
-  window.open(PLAY_STORE_WEB_URL, '_blank', 'noopener,noreferrer');
+  launchExternalUri(PLAY_STORE_WEB_URL, true);
 };

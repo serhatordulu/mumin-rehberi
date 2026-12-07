@@ -10,6 +10,7 @@ import { NotificationService } from './services/notificationService';
 import { loadCustomDuas, syncCustomDuaReminders } from './services/duaReminderService';
 import { resyncSevenDayPrayerAlarms } from './services/prayerAlarmService';
 import { migrateAndEvictPrayerCaches } from './services/db';
+import { syncDailyLoginStreak } from './services/statsService';
 import { AdMobHandler } from './components/AdMobHandler';
 import { MainLayout } from './components/MainLayout';
 import { AppProvider, useApp } from './contexts/AppContext';
@@ -88,6 +89,10 @@ const AppContent: React.FC = () => {
     };
     window.addEventListener('story-fullscreen-change', handleStoryChange);
     return () => window.removeEventListener('story-fullscreen-change', handleStoryChange);
+  }, []);
+
+  useEffect(() => {
+    syncDailyLoginStreak();
   }, []);
 
   useEffect(() => {

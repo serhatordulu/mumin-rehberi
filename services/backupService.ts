@@ -17,6 +17,9 @@ const EXACT_USER_DATA_KEYS = new Set([
   'theme_mode',
   'vibration_enabled',
   'daily_engagement_notifications_enabled',
+  'hatim_progress_v1',
+  'custom_duas_v1',
+  'quran_reading_mode_v1',
 ]);
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -45,6 +48,9 @@ const validateEntryValue = (key: string, value: unknown): value is string => {
     }
     if (key === 'vibration_enabled' || key === 'daily_engagement_notifications_enabled') {
       return value === 'true' || value === 'false';
+    }
+    if (key === 'quran_reading_mode_v1') {
+      return value === 'daylight' || value === 'sepia' || value === 'night';
     }
     if (key === 'tasks_date') {
       return value.trim().length > 0 && value.length <= 64;
@@ -140,6 +146,42 @@ const validateEntryValue = (key: string, value: unknown): value is string => {
           v.length <= 10 &&
           v.every((d) => isFiniteNumInRange(d, 0, 30))
       );
+    }
+
+    if (key === 'hatim_progress_v1') {
+      if (!isPlainObject(parsed)) return false;
+      if (parsed.dailyGoalUnit !== 'page' && parsed.dailyGoalUnit !== 'juz') return false;
+      if (!isFiniteNumInRange(parsed.dailyGoalAmount, 0.5, 604)) return false;
+      if (!isFiniteNumInRange(parsed.totalPagesRead, 0, 604)) return false;
+      if (!isFiniteNumInRange(parsed.todayPagesRead, 0, 604)) return false;
+      if (!isFiniteNumInRange(parsed.completedHatims, 0, 10000)) return false;
+      if (typeof parsed.todayDateKey !== 'string' || parsed.todayDateKey.length > 32) return false;
+      if (parsed.lastSurahId !== undefined && !isFiniteNumInRange(parsed.lastSurahId, 1, 114)) return false;
+      if (parsed.updatedAt !== undefined && !isFiniteNumInRange(parsed.updatedAt, 0, Number.MAX_SAFE_INTEGER)) return false;
+      return true;
+    }
+
+    if (key === 'custom_duas_v1') {
+      if (!Array.isArray(parsed) || parsed.length > 200) return false;
+      return parsed.every((item) => {
+        if (!isPlainObject(item)) return false;
+        if (typeof item.id !== 'string' || !item.id || item.id.length > 80) return false;
+        if (typeof item.title !== 'string' || item.title.length > 160) return false;
+        if (typeof item.text !== 'string' || item.text.length > 5000) return false;
+        if (item.note !== undefined && (typeof item.note !== 'string' || item.note.length > 1000)) return false;
+        if (!isFiniteNumInRange(item.createdAt, 0, Number.MAX_SAFE_INTEGER)) return false;
+        if (!isPlainObject(item.reminder)) return false;
+        if (typeof item.reminder.enabled !== 'boolean') return false;
+        if (
+          !Array.isArray(item.reminder.days) ||
+          item.reminder.days.length > 7 ||
+          !item.reminder.days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+        ) {
+          return false;
+        }
+        if (typeof item.reminder.time !== 'string' || !/^\d{2}:\d{2}$/.test(item.reminder.time)) return false;
+        return true;
+      });
     }
 
     if (key.startsWith('completed_prayers_')) {

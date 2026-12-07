@@ -12,6 +12,7 @@ import { normalizeTurkishSearch } from '../data/turkey_data';
 import { Surah, Verse } from '../types';
 import { checkQuranDataExists, saveQuranToDB, getSurahFromDB, clearQuranDB } from '../services/db';
 import { useApp } from '../contexts/AppContext';
+import { useAudio } from '../contexts/AudioContext';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { recordReadingActivity } from '../services/statsService';
 import { notifyAdTransitionOpportunity } from '../services/adService';
@@ -163,6 +164,7 @@ const getSurahJuzRangeLabel = (surahData: Surah): string => {
 
 export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boolean }> = ({ onBack, initialMemoMode = false }) => {
     const { vibrationEnabled, registerBackHandler } = useApp();
+    const { pauseAudio } = useAudio();
     const [view, setView] = useState<'loading' | 'download' | 'list' | 'reader'>('loading');
     const [downloadProgress, setDownloadProgress] = useState(0);
     const [downloadStep, setDownloadStep] = useState("");
@@ -245,10 +247,17 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         };
     }, []);
 
+    const closeTafsirModal = () => {
+        tafsirAbortRef.current?.abort();
+        tafsirAbortRef.current = null;
+        setTafsirLoading(false);
+        setTafsirVerse(null);
+    };
+
     useEffect(() => {
         return registerBackHandler('quran-reader', () => {
             if (tafsirVerse) {
-                setTafsirVerse(null);
+                closeTafsirModal();
                 return true;
             }
             if (showHatimSheet) {
@@ -298,6 +307,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         if (playingVerse && playingVerse.id === globalVerseId) {
             setPlayingVerse(null);
         } else {
+            pauseAudio();
             setPlayingVerse({ id: globalVerseId, currentLoop: 1, maxLoop: loopCount });
         }
     };
@@ -1229,7 +1239,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 {/* Tafsir / Meal Bottom Sheet */}
                 <PortalSheet
                     isOpen={Boolean(tafsirVerse)}
-                    onClose={() => setTafsirVerse(null)}
+                    onClose={closeTafsirModal}
                     maxWidthClass="max-w-[480px] sm:max-w-[600px]"
                     heightClass="h-[min(84dvh,calc(var(--vvh,100dvh)-16px))]"
                     sheetClassName={`px-5 pt-3 pb-4 border-t arch-soft-shadow ${modeStyles.sheetBg}`}
@@ -1250,7 +1260,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                                 </div>
                                 <button
                                     type="button"
-                                    onClick={() => setTafsirVerse(null)}
+                                    onClick={closeTafsirModal}
                                     aria-label="Kapat"
                                     className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center border shrink-0 ${modeStyles.sheetInset} ${modeStyles.title}`}
                                 >

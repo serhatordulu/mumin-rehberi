@@ -113,7 +113,7 @@ const isValidDiyanetVakitArray = (rows: unknown): rows is DiyanetApiVakitRaw[] =
 };
 
 const isValidAladhanCalendarArray = (data: unknown): data is any[] => {
-  if (!Array.isArray(data) || data.length === 0) return false;
+  if (!Array.isArray(data) || data.length < 28) return false;
   return data.every(
     (day) =>
       day &&
@@ -121,6 +121,7 @@ const isValidAladhanCalendarArray = (data: unknown): data is any[] => {
       day.timings &&
       typeof day.timings === 'object' &&
       isValidTimeString(day.timings.Fajr) &&
+      isValidTimeString(day.timings.Sunrise) &&
       isValidTimeString(day.timings.Dhuhr) &&
       isValidTimeString(day.timings.Asr) &&
       isValidTimeString(day.timings.Maghrib) &&
@@ -128,6 +129,9 @@ const isValidAladhanCalendarArray = (data: unknown): data is any[] => {
       day.date?.gregorian?.day
   );
 };
+
+const findAladhanDayEntry = (monthData: any[], dayNumber: number) =>
+  monthData.find((d) => Number(d?.date?.gregorian?.day) === dayNumber) ?? monthData[dayNumber - 1];
 
 // Yabancı saat dilimindeki (meta.timezone) "HH:mm" vaktini cihaz yerel saat dilimine çevirir
 const convertTimeFromTimezoneToDevice = (
@@ -456,7 +460,7 @@ const resolveNextDayImsakFallback = async (
       tomorrow.getMonth() + 1,
       coords
     );
-    const tomorrowEntry = monthData[tomorrow.getDate() - 1];
+    const tomorrowEntry = findAladhanDayEntry(monthData, tomorrow.getDate());
     if (tomorrowEntry?.timings?.Fajr) {
       const convMeta = resolveAladhanConversionMeta(tomorrowEntry, tomorrow, coords, diyanetDistrictId);
       return convMeta?.timezone
@@ -512,10 +516,9 @@ export const fetchDailyDiyanetTimes = async (
   // 2. Yedek: Koordinat tabanlı Metot 13 (Aladhan)
   const year = targetDate.getFullYear();
   const month = targetDate.getMonth() + 1;
-  const dayIndex = targetDate.getDate() - 1;
 
   const monthData = await fetchDiyanetCalendarRaw(year, month, coords);
-  const todayEntry = monthData[dayIndex];
+  const todayEntry = findAladhanDayEntry(monthData, targetDate.getDate());
 
   if (!todayEntry?.timings) {
     throw new Error('Günün vakit verisi bulunamadı.');
@@ -528,8 +531,13 @@ export const fetchDailyDiyanetTimes = async (
   tomorrow.setDate(tomorrow.getDate() + 1);
 
   let nextDayImsak: string | null = null;
-  if (monthData[dayIndex + 1]?.timings?.Fajr) {
-    const nextEntry = monthData[dayIndex + 1];
+  const sameMonthTomorrowEntry =
+    tomorrow.getMonth() === targetDate.getMonth()
+      ? findAladhanDayEntry(monthData, tomorrow.getDate())
+      : null;
+
+  if (sameMonthTomorrowEntry?.timings?.Fajr) {
+    const nextEntry = sameMonthTomorrowEntry;
     const nextConvMeta = resolveAladhanConversionMeta(nextEntry, tomorrow, coords, diyanetDistrictId);
     nextDayImsak = nextConvMeta?.timezone
       ? convertTimeFromTimezoneToDevice(
@@ -548,8 +556,9 @@ export const fetchDailyDiyanetTimes = async (
         nextMonthDate.getMonth() + 1,
         coords
       );
-      if (nextMonthData[0]?.timings?.Fajr) {
-        const nextEntry = nextMonthData[0];
+      const nextFirstEntry = findAladhanDayEntry(nextMonthData, 1);
+      if (nextFirstEntry?.timings?.Fajr) {
+        const nextEntry = nextFirstEntry;
         const nextConvMeta = resolveAladhanConversionMeta(nextEntry, nextMonthDate, coords, diyanetDistrictId);
         nextDayImsak = nextConvMeta?.timezone
           ? convertTimeFromTimezoneToDevice(
@@ -641,7 +650,7 @@ export const fetchMultiDayPrayerTimes = async (
       }
     }
 
-    const dayEntry = monthData[targetDate.getDate() - 1];
+    const dayEntry = findAladhanDayEntry(monthData, targetDate.getDate());
     if (dayEntry?.timings) {
       const convMeta = resolveAladhanConversionMeta(dayEntry, targetDate, coords, diyanetDistrictId);
       results.push({

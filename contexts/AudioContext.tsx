@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useRef, useEffect } from 'react';
+import React, { createContext, useContext, useState, useRef, useEffect, useCallback } from 'react';
 import { SURAH_META } from '../data/quran_data';
 
 interface AudioContextType {
@@ -9,6 +9,7 @@ interface AudioContextType {
     volume: number;
     isBuffering: boolean;
     togglePlay: () => void;
+    pauseAudio: () => void;
     selectSurah: (index: number) => void;
     skipNext: () => void;
     skipPrev: () => void;
@@ -36,6 +37,9 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const safePlay = () => {
         const el = audioRef.current;
         if (!el) return;
+        if (el.error) {
+            el.load();
+        }
         const attemptId = ++playAttemptRef.current;
         el.play().catch((e) => {
             if (attemptId !== playAttemptRef.current) return;
@@ -58,6 +62,8 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Source Change & Autoplay
     useEffect(() => {
         if (audioRef.current && audioRef.current.src !== audioSrc) {
+            setCurrentTime(0);
+            setDuration(0);
             audioRef.current.src = audioSrc;
             audioRef.current.load();
             if (isPlaying) {
@@ -80,6 +86,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, [isPlaying, volume]);
 
     const togglePlay = () => setIsPlaying((prev) => !prev);
+    const pauseAudio = useCallback(() => setIsPlaying(false), []);
 
     const selectSurah = (index: number) => {
         setCurrentSurahIndex(index);
@@ -104,12 +111,20 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Media Session API
     useEffect(() => {
         if ('mediaSession' in navigator) {
+            let artworkSrc = '/app-icon.png';
+            try {
+                if (typeof document !== 'undefined') {
+                    artworkSrc = new URL('./app-icon.png', document.baseURI).href;
+                }
+            } catch {
+                artworkSrc = '/app-icon.png';
+            }
             navigator.mediaSession.metadata = new MediaMetadata({
                 title: currentSurah.name,
                 artist: 'Mishary Rashid Alafasy',
                 album: "Mümin Rehberi - Sesli Kur'an",
                 artwork: [
-                    { src: '/app-icon.png', sizes: '512x512', type: 'image/png' }
+                    { src: artworkSrc, sizes: '512x512', type: 'image/png' }
                 ]
             });
             navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
@@ -157,7 +172,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return (
         <AudioContext.Provider value={{
             currentSurahIndex, isPlaying, duration, currentTime, volume, isBuffering,
-            togglePlay, selectSurah, skipNext, skipPrev, seek, setVolume
+            togglePlay, pauseAudio, selectSurah, skipNext, skipPrev, seek, setVolume
         }}>
             <audio
                 ref={audioRef}

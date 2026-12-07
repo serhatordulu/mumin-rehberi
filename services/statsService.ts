@@ -23,6 +23,54 @@ export interface DailyWorshipSummaryData {
     overallPercent: number;
 }
 
+export interface DailyTaskItem {
+    id: number;
+    text: string;
+    target: number;
+    current: number;
+    type: 'zikir' | 'prayer' | 'quiz' | 'read' | 'kaza';
+    xpReward: number;
+    completed: boolean;
+}
+
+export const RANKS = [
+    { level: 1, name: "Başlangıç", minXp: 0 },
+    { level: 2, name: "Öğrenci", minXp: 200 },
+    { level: 3, name: "Gönüllü", minXp: 500 },
+    { level: 4, name: "Gayretli", minXp: 1000 },
+    { level: 5, name: "Müdavim", minXp: 2000 },
+    { level: 6, name: "Tutarlı", minXp: 3500 },
+    { level: 7, name: "Samimi", minXp: 5500 },
+    { level: 8, name: "Güvenilir", minXp: 8000 },
+    { level: 9, name: "Bilge", minXp: 11000 },
+    { level: 10, name: "Örnek", minXp: 15000 },
+    { level: 11, name: "Rehber", minXp: 20000 },
+    { level: 12, name: "Üstad", minXp: 30000 }
+];
+
+export const TASK_POOL: Omit<DailyTaskItem, 'current' | 'completed'>[] = [
+    { id: 101, text: "100 Defa Zikir Çek", target: 100, type: 'zikir', xpReward: 50 },
+    { id: 102, text: "33 Defa Sübhanallah", target: 33, type: 'zikir', xpReward: 25 },
+    { id: 103, text: "33 Defa Elhamdülillah", target: 33, type: 'zikir', xpReward: 25 },
+    { id: 104, text: "33 Defa Allahu Ekber", target: 33, type: 'zikir', xpReward: 25 },
+    { id: 105, text: "99 Defa Kelime-i Tevhid", target: 99, type: 'zikir', xpReward: 75 },
+    { id: 201, text: "2 Vakit Namazı İşaretle", target: 2, type: 'prayer', xpReward: 40 },
+    { id: 202, text: "5 Vakit Namazı Tamamla", target: 5, type: 'prayer', xpReward: 150 },
+    { id: 203, text: "Sabah Namazını Kıl", target: 1, type: 'prayer', xpReward: 50 },
+    { id: 301, text: "Bilgi Yarışmasında 3 Doğru Yap", target: 3, type: 'quiz', xpReward: 60 },
+    { id: 302, text: "Bilgi Yarışmasında 10 Doğru Yap", target: 10, type: 'quiz', xpReward: 200 },
+    { id: 401, text: "Bir Kaza Namazı Öde", target: 1, type: 'kaza', xpReward: 50 },
+    { id: 501, text: "Kütüphaneden Bir Kıssa Oku", target: 1, type: 'read', xpReward: 30 },
+    { id: 601, text: "Günlük Program: 1 Sayfa Kur'an Oku", target: 1, type: 'read', xpReward: 40 },
+    { id: 602, text: "Günlük Program: 1 Hadis Öğren", target: 1, type: 'quiz', xpReward: 20 },
+    { id: 603, text: "Günlük Program: 100 Salavat Çek", target: 100, type: 'zikir', xpReward: 60 }
+];
+
+export const computeLevelForXp = (xp: number): number => {
+    const found = RANKS.slice().reverse().find((l) => (xp || 0) >= l.minXp);
+    return found ? found.level : 1;
+};
+
 const CANONICAL_DAILY_PRAYERS = ['İmsak', 'Öğle', 'İkindi', 'Akşam', 'Yatsı'];
 
 export const emitStatsUpdated = () => {
@@ -49,7 +97,9 @@ export const getUserStats = (): UserStats => {
     try {
         const raw = localStorage.getItem('user_stats');
         if (!raw) return getDefaultStats();
-        return { ...getDefaultStats(), ...JSON.parse(raw) };
+        const merged = { ...getDefaultStats(), ...JSON.parse(raw) };
+        merged.level = computeLevelForXp(merged.xp || 0);
+        return merged;
     } catch {
         return getDefaultStats();
     }
@@ -57,27 +107,122 @@ export const getUserStats = (): UserStats => {
 
 const saveUserStats = (stats: UserStats) => {
     if (typeof window === 'undefined') return;
-    localStorage.setItem('user_stats', JSON.stringify(stats));
+    const normalized: UserStats = {
+        ...stats,
+        level: computeLevelForXp(stats.xp || 0),
+    };
+    localStorage.setItem('user_stats', JSON.stringify(normalized));
+    emitStatsUpdated();
+};
+
+export const syncDailyLoginStreak = (): UserStats => {
+    const currentStats = getUserStats();
+    if (typeof window === 'undefined') return currentStats;
+
+    const now = new Date();
+    const today = now.toDateString();
+    let changed = false;
+
+    if (!localStorage.getItem('user_stats')) {
+        changed = true;
+    }
+
+    if (currentStats.lastLogin !== today) {
+        const last = new Date(currentStats.lastLogin);
+        if (!Number.isNaN(last.getTime())) {
+            const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+            const lastMidnight = new Date(last.getFullYear(), last.getMonth(), last.getDate()).getTime();
+            const diff = Math.round((todayMidnight - lastMidnight) / (1000 * 60 * 60 * 24));
+
+            if (diff === 1) {
+                currentStats.streak = (currentStats.streak || 0) + 1;
+            } else if (diff > 1 || diff < 0) {
+                currentStats.streak = 1;
+            }
+        } else {
+            currentStats.streak = 1;
+        }
+
+        currentStats.totalDaysActive = (currentStats.totalDaysActive || 1) + 1;
+        currentStats.lastLogin = today;
+        changed = true;
+    }
+
+    currentStats.level = computeLevelForXp(currentStats.xp || 0);
+    if (changed) {
+        saveUserStats(currentStats);
+    }
+    return currentStats;
+};
+
+export const ensureTodayDailyTasks = (forceRegenerate: boolean = false): DailyTaskItem[] => {
+    if (typeof window === 'undefined') return [];
+    const today = new Date().toDateString();
+    const savedTasksDate = localStorage.getItem('tasks_date');
+    const savedTasks = localStorage.getItem('daily_tasks');
+
+    if (!forceRegenerate && savedTasks && savedTasksDate === today) {
+        try {
+            const parsed = JSON.parse(savedTasks);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                return parsed as DailyTaskItem[];
+            }
+        } catch {
+            // Regenerate malformed tasks
+        }
+    }
+
+    const regularTasks = TASK_POOL.filter((t) => t.id < 600);
+    const routineTasks = TASK_POOL.filter((t) => t.id >= 600);
+    const shuffled = [...regularTasks].sort(() => 0.5 - Math.random());
+
+    const selectedTasks: DailyTaskItem[] = [...shuffled.slice(0, 2), ...routineTasks].map((t) => ({
+        ...t,
+        current: 0,
+        completed: false
+    }));
+
+    try {
+        localStorage.setItem('tasks_date', today);
+        localStorage.setItem('daily_tasks', JSON.stringify(selectedTasks));
+    } catch {
+        // Storage unavailable
+    }
+
+    return selectedTasks;
+};
+
+export const resetAllUserStats = () => {
+    if (typeof window === 'undefined') return;
+    localStorage.removeItem('user_stats');
+    localStorage.removeItem('daily_tasks');
+    localStorage.removeItem('tasks_date');
+    localStorage.removeItem('zikir_count');
+    localStorage.removeItem('zikir_target');
+    localStorage.removeItem('kaza_counts');
+
+    const today = new Date().toDateString();
+    localStorage.removeItem(`completed_prayers_${today}`);
+    localStorage.removeItem(`daily_zikir_${getLocalDateKey()}`);
+
     emitStatsUpdated();
 };
 
 const advanceDailyTasks = (
     stats: UserStats,
-    matcher: (task: any) => boolean,
+    matcher: (task: DailyTaskItem) => boolean,
     amount: number = 1
 ): UserStats => {
     if (typeof window === 'undefined' || amount <= 0) return stats;
-    const savedTasks = localStorage.getItem('daily_tasks');
-    if (!savedTasks) return stats;
 
     try {
-        const tasks = JSON.parse(savedTasks);
-        if (!Array.isArray(tasks)) return stats;
+        const tasks = ensureTodayDailyTasks(false);
+        if (!Array.isArray(tasks) || tasks.length === 0) return stats;
 
         let updated = false;
         let xpGained = 0;
 
-        const nextTasks = tasks.map((t: any) => {
+        const nextTasks = tasks.map((t) => {
             if (!t.completed && matcher(t)) {
                 const nextCurrent = Math.min(t.target || 1, (t.current || 0) + amount);
                 const isNowDone = nextCurrent >= (t.target || 1);

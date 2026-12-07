@@ -130,6 +130,7 @@ export const Zikirmatik: React.FC<ZikirmatikProps> = ({ onBack }) => {
   const activeZikirDetail = getZikirDetails(zikirName);
 
   const handleCount = () => {
+    if (tesbihatTimerRef.current !== null) return;
     if (isTesbihatMode && tesbihatStep >= tesbihatSequence.length) {
         startTesbihat();
         return;
@@ -210,14 +211,43 @@ export const Zikirmatik: React.FC<ZikirmatikProps> = ({ onBack }) => {
       const newSeq = [...tesbihatSequence];
       newSeq[index] = { ...newSeq[index], [field]: value };
       setTesbihatSequence(newSeq);
+      if (isTesbihatMode && index === tesbihatStep) {
+        if (field === 'name' && typeof value === 'string') {
+          setZikirName(value);
+        } else if (field === 'target' && typeof value === 'number') {
+          setTarget(value);
+        }
+      }
   };
 
   const addTesbihatStep = () => { setTesbihatSequence([...tesbihatSequence, { name: "Yeni Zikir", target: 33 }]); };
   const removeTesbihatStep = (index: number) => {
     if (tesbihatSequence.length <= 1) return;
-    setTesbihatSequence(tesbihatSequence.filter((_, i) => i !== index));
+    const nextSeq = tesbihatSequence.filter((_, i) => i !== index);
+    setTesbihatSequence(nextSeq);
+    if (isTesbihatMode) {
+      clearPendingTimer();
+      if (index < tesbihatStep) {
+        setTesbihatStep((s) => Math.max(0, s - 1));
+      } else if (index === tesbihatStep) {
+        const clampedIdx = Math.min(tesbihatStep, nextSeq.length - 1);
+        setTesbihatStep(clampedIdx);
+        setZikirName(nextSeq[clampedIdx].name);
+        setTarget(nextSeq[clampedIdx].target);
+        setCount((c) => Math.min(c, nextSeq[clampedIdx].target));
+      }
+    }
   };
-  const resetToDefaultTesbihat = () => { setTesbihatSequence(DEFAULT_TESBIHAT); };
+  const resetToDefaultTesbihat = () => {
+    setTesbihatSequence(DEFAULT_TESBIHAT);
+    if (isTesbihatMode) {
+      clearPendingTimer();
+      setTesbihatStep(0);
+      setCount(0);
+      setZikirName(DEFAULT_TESBIHAT[0].name);
+      setTarget(DEFAULT_TESBIHAT[0].target);
+    }
+  };
 
   const isCompleted = (isTesbihatMode && tesbihatStep >= tesbihatSequence.length) || (!isTesbihatMode && target > 0 && count === target);
   const percentage = target > 0 ? Math.min(100, (count / target) * 100) : 100;

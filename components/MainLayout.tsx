@@ -12,6 +12,7 @@ import { useApp } from '../contexts/AppContext';
 import { LocationPickerModal } from './LocationPickerModal';
 import { PortalSheet } from './PortalOverlay';
 import { normalizeTurkishSearch } from '../data/turkey_data';
+import { launchExternalUri } from '../services/ratingService';
 
 interface MainLayoutProps {
     children: React.ReactNode;
@@ -549,7 +550,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                                 type="button"
                                 onClick={() => {
                                     if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
-                                    window.location.href = 'mailto:serhatordulu83@gmail.com?subject=M%C3%BCmin%20Rehberi%20-%20Geri%20Bildirim';
+                                    launchExternalUri('mailto:serhatordulu83@gmail.com?subject=M%C3%BCmin%20Rehberi%20-%20Geri%20Bildirim', false);
                                 }}
                                 className="min-h-[44px] px-2.5 py-2 rounded-[10px] bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 arch-soft-shadow flex items-center justify-center gap-1.5 text-slate-700 dark:text-slate-300 active:scale-95 transition-transform min-w-0"
                             >
@@ -584,7 +585,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                                 type="button"
                                 onClick={() => {
                                     if (vibrationEnabled && navigator.vibrate) navigator.vibrate(10);
-                                    window.location.href = 'mailto:serhatordulu83@gmail.com?subject=M%C3%BCmin%20Rehberi%20-%20Geri%20Bildirim';
+                                    launchExternalUri('mailto:serhatordulu83@gmail.com?subject=M%C3%BCmin%20Rehberi%20-%20Geri%20Bildirim', false);
                                 }}
                                 className="min-h-[44px] px-2 py-2 rounded-[10px] bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 arch-soft-shadow flex flex-col items-center justify-center gap-1 text-slate-700 dark:text-slate-300 active:scale-95 transition-transform min-w-0"
                             >

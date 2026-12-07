@@ -191,12 +191,18 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
     targetDate.setHours(9, 0, 0, 0);
 
     const hashSeed = `${activeHoliday.date}_${holidayName}`;
-    const notifId =
+    let fnv = 2166136261;
+    for (let i = 0; i < hashSeed.length; i++) {
+      fnv ^= hashSeed.charCodeAt(i);
+      fnv = Math.imul(fnv, 16777619);
+    }
+    const notifId = 10000000 + (Math.abs(fnv | 0) % 9000000) * 10 + (daysBefore % 10);
+    const legacyNotifId =
       Math.abs(hashSeed.split('').reduce((a, b) => a * 31 + b.charCodeAt(0), 7)) % 100000 +
       daysBefore;
 
     if (isAlreadySet) {
-      await NotificationService.cancel(notifId);
+      await NotificationService.cancelMany([notifId, legacyNotifId]);
       setReminders((prev) => {
         const current = prev[key] || (activeHoliday.date.startsWith('2026-') ? prev[holidayName] : []) || [];
         const updated = current.filter((d) => d !== daysBefore);

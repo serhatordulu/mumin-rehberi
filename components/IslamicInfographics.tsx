@@ -53,37 +53,43 @@ const PrayerHeatmap = () => {
     const [selectedIdx, setSelectedIdx] = useState<number>(27);
 
     useEffect(() => {
-        const tempDays = [];
-        for (let i = 27; i >= 0; i--) {
-            const d = new Date();
-            d.setDate(d.getDate() - i);
-            const dateStr = d.toDateString();
+        const loadHeatmap = () => {
+            const tempDays = [];
+            for (let i = 27; i >= 0; i--) {
+                const d = new Date();
+                d.setDate(d.getDate() - i);
+                const dateStr = d.toDateString();
 
-            let completedList: unknown[] = [];
-            try {
-                const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
-                const parsed = safeParseJson<unknown>(saved, []);
-                if (Array.isArray(parsed)) completedList = parsed;
-            } catch {
-                completedList = [];
+                let completedList: unknown[] = [];
+                try {
+                    const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
+                    const parsed = safeParseJson<unknown>(saved, []);
+                    if (Array.isArray(parsed)) completedList = parsed;
+                } catch {
+                    completedList = [];
+                }
+                const count = completedList.length;
+
+                let opacity = "opacity-15";
+                if (count === 1) opacity = "opacity-35";
+                if (count === 2) opacity = "opacity-55";
+                if (count === 3) opacity = "opacity-75";
+                if (count === 4) opacity = "opacity-90";
+                if (count === 5) opacity = "opacity-100";
+
+                tempDays.push({
+                    date: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }),
+                    count,
+                    opacity
+                });
             }
-            const count = completedList.length;
+            setDays(tempDays);
+            setSelectedIdx(Math.max(0, tempDays.length - 1));
+        };
 
-            let opacity = "opacity-15";
-            if (count === 1) opacity = "opacity-35";
-            if (count === 2) opacity = "opacity-55";
-            if (count === 3) opacity = "opacity-75";
-            if (count === 4) opacity = "opacity-90";
-            if (count === 5) opacity = "opacity-100";
-
-            tempDays.push({
-                date: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }),
-                count,
-                opacity
-            });
-        }
-        setDays(tempDays);
-        setSelectedIdx(Math.max(0, tempDays.length - 1));
+        loadHeatmap();
+        window.addEventListener('ibadet-stats-updated', loadHeatmap);
+        return () => window.removeEventListener('ibadet-stats-updated', loadHeatmap);
     }, []);
 
     const activeDay = days[selectedIdx];
@@ -147,28 +153,34 @@ const MonthlyPrayerChart = () => {
     const [selectedIdx, setSelectedIdx] = useState<number>(29);
 
     useEffect(() => {
-        const last30Days = Array.from({ length: 30 }, (_, i) => {
-            const d = new Date();
-            d.setDate(d.getDate() - (29 - i));
-            const dateStr = d.toDateString();
-            let completedList: unknown[] = [];
-            try {
-                const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
-                const parsed = safeParseJson<unknown>(saved, []);
-                if (Array.isArray(parsed)) completedList = parsed;
-            } catch {
-                completedList = [];
-            }
+        const loadChart = () => {
+            const last30Days = Array.from({ length: 30 }, (_, i) => {
+                const d = new Date();
+                d.setDate(d.getDate() - (29 - i));
+                const dateStr = d.toDateString();
+                let completedList: unknown[] = [];
+                try {
+                    const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
+                    const parsed = safeParseJson<unknown>(saved, []);
+                    if (Array.isArray(parsed)) completedList = parsed;
+                } catch {
+                    completedList = [];
+                }
 
-            return {
-                day: d.getDate().toString(),
-                count: completedList.length,
-                fullDate: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' })
-            };
-        });
+                return {
+                    day: d.getDate().toString(),
+                    count: completedList.length,
+                    fullDate: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' })
+                };
+            });
 
-        setData(last30Days);
-        setSelectedIdx(Math.max(0, last30Days.length - 1));
+            setData(last30Days);
+            setSelectedIdx(Math.max(0, last30Days.length - 1));
+        };
+
+        loadChart();
+        window.addEventListener('ibadet-stats-updated', loadChart);
+        return () => window.removeEventListener('ibadet-stats-updated', loadChart);
     }, []);
 
     const selectedDay = data[selectedIdx];
@@ -242,27 +254,33 @@ const KazaPieChart = () => {
     const [totalKaza, setTotalKaza] = useState(0);
 
     useEffect(() => {
-        const defaultCounts = { sabah: 0, ogle: 0, ikindi: 0, aksam: 0, yatsi: 0, vitir: 0 };
-        let counts = defaultCounts;
-        try {
-            const saved = localStorage.getItem('kaza_counts');
-            const parsed = safeParseJson<Partial<typeof defaultCounts>>(saved, defaultCounts);
-            counts = { ...defaultCounts, ...parsed };
-        } catch {
-            counts = defaultCounts;
-        }
+        const loadKaza = () => {
+            const defaultCounts = { sabah: 0, ogle: 0, ikindi: 0, aksam: 0, yatsi: 0, vitir: 0 };
+            let counts = defaultCounts;
+            try {
+                const saved = localStorage.getItem('kaza_counts');
+                const parsed = safeParseJson<Partial<typeof defaultCounts>>(saved, defaultCounts);
+                counts = { ...defaultCounts, ...parsed };
+            } catch {
+                counts = defaultCounts;
+            }
 
-        const data = [
-            { label: 'Sabah', count: counts.sabah || 0, color: '#556847' },
-            { label: 'Öğle', count: counts.ogle || 0, color: '#778D66' },
-            { label: 'İkindi', count: counts.ikindi || 0, color: '#A48A51' },
-            { label: 'Akşam', count: counts.aksam || 0, color: '#CEB57E' },
-            { label: 'Yatsı', count: counts.yatsi || 0, color: '#615F58' },
-            { label: 'Vitir', count: counts.vitir || 0, color: '#8E8A81' }
-        ];
+            const data = [
+                { label: 'Sabah', count: counts.sabah || 0, color: '#556847' },
+                { label: 'Öğle', count: counts.ogle || 0, color: '#778D66' },
+                { label: 'İkindi', count: counts.ikindi || 0, color: '#A48A51' },
+                { label: 'Akşam', count: counts.aksam || 0, color: '#CEB57E' },
+                { label: 'Yatsı', count: counts.yatsi || 0, color: '#615F58' },
+                { label: 'Vitir', count: counts.vitir || 0, color: '#8E8A81' }
+            ];
 
-        setKazaData(data);
-        setTotalKaza(data.reduce((acc, curr) => acc + curr.count, 0));
+            setKazaData(data);
+            setTotalKaza(data.reduce((acc, curr) => acc + curr.count, 0));
+        };
+
+        loadKaza();
+        window.addEventListener('ibadet-stats-updated', loadKaza);
+        return () => window.removeEventListener('ibadet-stats-updated', loadKaza);
     }, []);
 
     let cumulativePercent = 0;
@@ -351,22 +369,30 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
     });
 
     useEffect(() => {
-        try {
-            const savedStats = localStorage.getItem('user_stats');
-            if (savedStats) {
-                const parsed = safeParseJson<Partial<typeof stats>>(savedStats, {});
-                setStats((prev) => ({
-                    streak: typeof parsed.streak === 'number' ? parsed.streak : prev.streak,
-                    totalZikir: typeof parsed.totalZikir === 'number' ? parsed.totalZikir : prev.totalZikir,
-                    totalPrayers: typeof parsed.totalPrayers === 'number' ? parsed.totalPrayers : prev.totalPrayers,
-                    pagesRead: typeof parsed.pagesRead === 'number' ? parsed.pagesRead : prev.pagesRead,
-                    xp: typeof parsed.xp === 'number' ? parsed.xp : prev.xp,
-                    level: typeof parsed.level === 'number' ? parsed.level : prev.level,
-                }));
+        const loadStats = () => {
+            try {
+                const savedStats = localStorage.getItem('user_stats');
+                if (savedStats) {
+                    const parsed = safeParseJson<Partial<typeof stats>>(savedStats, {});
+                    setStats((prev) => ({
+                        streak: typeof parsed.streak === 'number' ? parsed.streak : prev.streak,
+                        totalZikir: typeof parsed.totalZikir === 'number' ? parsed.totalZikir : prev.totalZikir,
+                        totalPrayers: typeof parsed.totalPrayers === 'number' ? parsed.totalPrayers : prev.totalPrayers,
+                        pagesRead: typeof parsed.pagesRead === 'number' ? parsed.pagesRead : prev.pagesRead,
+                        xp: typeof parsed.xp === 'number' ? parsed.xp : prev.xp,
+                        level: typeof parsed.level === 'number' ? parsed.level : prev.level,
+                    }));
+                } else {
+                    setStats({ streak: 1, totalZikir: 0, totalPrayers: 0, pagesRead: 0, xp: 0, level: 1 });
+                }
+            } catch {
+                // Storage unavailable
             }
-        } catch {
-            // Storage unavailable
-        }
+        };
+
+        loadStats();
+        window.addEventListener('ibadet-stats-updated', loadStats);
+        return () => window.removeEventListener('ibadet-stats-updated', loadStats);
     }, []);
 
     return (
