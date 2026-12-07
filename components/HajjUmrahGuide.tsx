@@ -73,7 +73,7 @@ export const HajjUmrahGuide: React.FC<HajjUmrahGuideProps> = ({ onBack }) => {
     ];
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
             <header
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
                 style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
@@ -119,7 +119,7 @@ export const HajjUmrahGuide: React.FC<HajjUmrahGuideProps> = ({ onBack }) => {
                 </div>
             </div>
 
-            <main className="flex-1 overflow-y-auto no-scrollbar px-4 pt-2 pb-10 text-slate-800 dark:text-slate-200">
+            <main className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pt-2 pb-10 text-slate-800 dark:text-slate-200">
                 {activeSection === 'hajj' && (
                     <div className="space-y-3 animate-fade-in">
                         {hajjSteps.map((step, idx) => (

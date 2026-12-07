@@ -226,7 +226,7 @@ export const checkQuranDataExists = async (): Promise<boolean> => {
             const countRequest = store.count();
 
             countRequest.onsuccess = () => {
-                resolve(countRequest.result > 0);
+                resolve(countRequest.result >= 114);
             };
             countRequest.onerror = () => resolve(false);
         });
@@ -246,7 +246,8 @@ export const saveQuranToDB = async (data: Surah[]): Promise<void> => {
         });
 
         transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject("Kaydetme hatası.");
+        transaction.onerror = () => reject(new Error("Kaydetme hatası."));
+        transaction.onabort = () => reject(new Error("Kaydetme işlemi iptal edildi."));
     });
 };
 
@@ -360,8 +361,9 @@ export const saveHadithsToDB = async (hadiths: any[]): Promise<void> => {
         transaction.oncomplete = () => resolve();
         transaction.onerror = (e) => {
             console.error(e);
-            reject("Hadis kaydetme hatası.");
+            reject(new Error("Hadis kaydetme hatası."));
         };
+        transaction.onabort = () => reject(new Error("Hadis kaydetme işlemi iptal edildi."));
     });
 };
 

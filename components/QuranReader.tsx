@@ -14,6 +14,7 @@ import { checkQuranDataExists, saveQuranToDB, getSurahFromDB, clearQuranDB } fro
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { recordReadingActivity } from '../services/statsService';
+import { notifyAdTransitionOpportunity } from '../services/adService';
 import {
     HatimGoalUnit,
     HatimProgressState,
@@ -160,14 +161,6 @@ const getSurahJuzRangeLabel = (surahData: Surah): string => {
     return startJuz === endJuz ? `${startJuz}. Cüz` : `${startJuz}.–${endJuz}. Cüz`;
 };
 
-const QuranListSkeleton = () => (
-    <div className="p-4 space-y-3">
-        {[1, 2, 3, 4, 5, 6, 7].map(i => (
-            <div key={i} className="h-16 rounded-xl bg-warm-100 dark:bg-slate-900 skeleton-shimmer" />
-        ))}
-    </div>
-);
-
 export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boolean }> = ({ onBack, initialMemoMode = false }) => {
     const { vibrationEnabled, registerBackHandler } = useApp();
     const [view, setView] = useState<'loading' | 'download' | 'list' | 'reader'>('loading');
@@ -211,6 +204,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const tafsirAbortRef = useRef<AbortController | null>(null);
     const downloadAbortRef = useRef<AbortController | null>(null);
+    const downloadCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isMountedRef = useRef(true);
 
     const handleAudioEnded = useRef(() => {
@@ -230,6 +224,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
     // Unmount sırasında sesi tamamen durdur ve event listener'ı temizle
     useEffect(() => {
+        isMountedRef.current = true;
         const listener = () => handleAudioEnded.current();
         const audio = new Audio();
         audio.addEventListener('ended', listener);
@@ -237,6 +232,10 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
         return () => {
             isMountedRef.current = false;
+            if (downloadCompleteTimerRef.current) {
+                clearTimeout(downloadCompleteTimerRef.current);
+                downloadCompleteTimerRef.current = null;
+            }
             tafsirAbortRef.current?.abort();
             downloadAbortRef.current?.abort();
             audio.pause();
@@ -264,6 +263,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 setSelectedSurahId(null);
                 setView('list');
                 setPlayingVerse(null);
+                notifyAdTransitionOpportunity();
                 return true;
             }
             return false;
@@ -320,6 +320,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
     const checkStatus = async () => {
         const exists = await checkQuranDataExists();
+        if (!isMountedRef.current) return;
         setView(exists ? 'list' : 'download');
     };
 
@@ -436,7 +437,28 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         throw lastError instanceof Error ? lastError : new Error(errorLabel);
     };
 
+    const waitMinStepAnimation = (ms: number, signal: AbortSignal) =>
+        new Promise<void>((resolve, reject) => {
+            if (signal.aborted) {
+                reject(new DOMException('Aborted', 'AbortError'));
+                return;
+            }
+            const timer = setTimeout(() => {
+                signal.removeEventListener('abort', onAbort);
+                resolve();
+            }, ms);
+            const onAbort = () => {
+                clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
+
     const handleDownload = async () => {
+        if (downloadCompleteTimerRef.current) {
+            clearTimeout(downloadCompleteTimerRef.current);
+            downloadCompleteTimerRef.current = null;
+        }
         downloadAbortRef.current?.abort();
         const controller = new AbortController();
         downloadAbortRef.current = controller;
@@ -446,28 +468,36 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         setDownloadProgress(0);
 
         try {
-            setDownloadStep("Arapça hat indiriliyor...");
-            setDownloadProgress(15);
-            const arabicJson = await fetchQuranJsonWithRetry(
-                'https://api.alquran.cloud/v1/quran/quran-uthmani',
-                'Arapça veri sunucudan alınamadı.',
-                controller.signal,
-                90000,
-                1
-            );
-            setDownloadProgress(45);
+            setDownloadStep("Veri sunucusuna bağlanılıyor...");
+            setDownloadProgress(10);
+
+            const [arabicJson] = await Promise.all([
+                fetchQuranJsonWithRetry(
+                    'https://api.alquran.cloud/v1/quran/quran-uthmani',
+                    'Arapça veri sunucudan alınamadı.',
+                    controller.signal,
+                    90000,
+                    1
+                ),
+                waitMinStepAnimation(280, controller.signal),
+            ]);
+            if (!isMountedRef.current) return;
 
             setDownloadStep("Diyanet meali indiriliyor...");
-            const turkishJson = await fetchQuranJsonWithRetry(
-                'https://api.alquran.cloud/v1/quran/tr.diyanet',
-                'Türkçe veri sunucudan alınamadı.',
-                controller.signal,
-                90000,
-                1
-            );
-            setDownloadProgress(75);
+            setDownloadProgress(40);
 
-            setDownloadStep("Veriler doğrulanıyor...");
+            const [turkishJson] = await Promise.all([
+                fetchQuranJsonWithRetry(
+                    'https://api.alquran.cloud/v1/quran/tr.diyanet',
+                    'Türkçe veri sunucudan alınamadı.',
+                    controller.signal,
+                    90000,
+                    1
+                ),
+                waitMinStepAnimation(280, controller.signal),
+            ]);
+            if (!isMountedRef.current) return;
+
             const arabicSurahs = arabicJson?.data?.surahs;
             const turkishSurahs = turkishJson?.data?.surahs;
             if (
@@ -537,24 +567,30 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 );
             }
 
-            setDownloadProgress(92);
-            setDownloadStep("Cihaza kaydediliyor...");
-            await saveQuranToDB(processedData);
+            setDownloadStep(`Veritabanına işleniyor (${processedData.length} sure)...`);
+            setDownloadProgress(70);
+
+            await Promise.all([
+                saveQuranToDB(processedData),
+                waitMinStepAnimation(320, controller.signal),
+            ]);
             if (!isMountedRef.current) return;
 
             setDownloadProgress(100);
             setDownloadStep("Tamamlandı");
-            if (vibrationEnabled && navigator.vibrate) navigator.vibrate([50, 30, 50]);
 
-            setTimeout(() => {
+            if (vibrationEnabled && navigator.vibrate) navigator.vibrate([100, 50, 100]);
+
+            downloadCompleteTimerRef.current = setTimeout(() => {
+                downloadCompleteTimerRef.current = null;
                 if (!isMountedRef.current) return;
                 setIsDownloading(false);
                 setView('list');
-            }, 600);
+            }, 800);
         } catch (err) {
             if (!isMountedRef.current) return;
             if (err instanceof Error && err.name === 'AbortError') {
-                setDownloadError("İndirme zaman aşımına uğradı. Lütfen tekrar deneyin.");
+                setDownloadError("İndirme zaman aşımına uğradı veya iptal edildi. Lütfen tekrar deneyin.");
             } else if (err instanceof Error && err.message && !err.message.includes('Failed to fetch')) {
                 setDownloadError(err.message);
             } else {
@@ -708,12 +744,16 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
     };
 
     if (view === 'loading') {
-        return <div className="h-full bg-warm-200 dark:bg-slate-950"><QuranListSkeleton /></div>;
+        return (
+            <div className="h-full flex items-center justify-center bg-warm-200 dark:bg-slate-950 text-emerald-600 dark:text-emerald-400">
+                <Loader2 className="animate-spin" size={28} />
+            </div>
+        );
     }
 
     if (view === 'download') {
         return (
-            <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+            <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
                 <div className="flex items-center justify-between px-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0" style={{ paddingTop: "calc(max(var(--sat, 0px), 10px))", paddingBottom: "10px" }}>
                     <button
                         onClick={onBack}
@@ -728,8 +768,8 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     <div className="w-11" />
                 </div>
 
-                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-                    <div className="w-full max-w-xs space-y-6">
+                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col items-center p-6 text-center">
+                    <div className="w-full max-w-xs space-y-6 my-auto">
                         <div className="relative aspect-[16/9] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-warm-100 dark:bg-slate-900">
                             <img
                                 src={mushafPaperHeaderImg}
@@ -768,13 +808,13 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                             </button>
                         ) : (
                             <div className="w-full limestone-surface bg-warm-50/90 dark:bg-slate-900/90 p-4 rounded-[10px] border border-limestone-200/10 arch-soft-shadow">
-                                <div className="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    <span>{downloadStep}</span>
-                                    <span className="font-mono tabular-nums">%{downloadProgress}</span>
+                                <div className="flex justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-2 tabular-nums">
+                                    <span className="truncate pr-2">{downloadStep}</span>
+                                    <span>%{downloadProgress}</span>
                                 </div>
-                                <div className="w-full h-1.5 bg-warm-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                                <div className="w-full h-2.5 bg-warm-100 dark:bg-slate-800 rounded-full overflow-hidden">
                                     <div
-                                        className="h-full bg-emerald-600 dark:bg-emerald-400 transition-all duration-300"
+                                        className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-300 ease-out"
                                         style={{ width: `${downloadProgress}%` }}
                                     />
                                 </div>
@@ -802,7 +842,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         const juzRangeLabel = getSurahJuzRangeLabel(selectedSurahData);
 
         return (
-            <div className={`h-full flex flex-col transition-colors duration-200 ${modeStyles.canvas}`}>
+            <div className={`h-full flex flex-col overflow-hidden transition-colors duration-200 ${modeStyles.canvas}`}>
                 {/* Reader Top Bar */}
                 <div
                     className={`flex items-center justify-between px-3 backdrop-blur-md border-b shrink-0 z-50 sticky top-0 transition-colors duration-200 ${modeStyles.header}`}
@@ -810,7 +850,12 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 >
                     <div className="w-[92px] flex items-center justify-start shrink-0">
                         <button
-                            onClick={() => { setSelectedSurahId(null); setView('list'); setPlayingVerse(null); }}
+                            onClick={() => {
+                                setSelectedSurahId(null);
+                                setView('list');
+                                setPlayingVerse(null);
+                                notifyAdTransitionOpportunity();
+                            }}
                             aria-label="Sure listesine dön"
                             className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center active:scale-95 transition-all shrink-0 ${modeStyles.iconBtn}`}
                         >
@@ -858,7 +903,8 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                             initial={{ opacity: 0, y: -8 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, y: -8 }}
-                            className="fixed top-20 left-1/2 -translate-x-1/2 z-[160] px-4 py-2 rounded-[10px] bg-emerald-700 text-white text-xs font-semibold shadow-lg whitespace-nowrap"
+                            className="fixed left-1/2 -translate-x-1/2 z-[160] max-w-[calc(100vw-32px)] truncate px-4 py-2 rounded-[10px] bg-emerald-700 text-white text-xs font-semibold shadow-lg whitespace-nowrap"
+                            style={{ top: "calc(max(var(--sat, 0px), 10px) + 58px)" }}
                         >
                             {shareFeedback}
                         </motion.div>
@@ -866,7 +912,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 </AnimatePresence>
 
                 {/* Mushaf Scrollable Reading Surface */}
-                <div className="flex-1 overflow-y-auto no-scrollbar pb-28">
+                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-28">
                     {/* Okuma Modu (Günışığı / Sepia / Gece) & Paylaşım Çubuğu */}
                     <div className="px-5 pt-3.5 pb-1">
                         <div className="flex items-center justify-between gap-2">
@@ -1275,7 +1321,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
     const customStepPages = hatim.dailyGoalUnit === 'juz' ? PAGES_PER_JUZ : dailyGoalPages;
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
             {/* Compact Top Bar */}
             <div
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-50 sticky top-0"
@@ -1305,7 +1351,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-8 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pt-4 pb-8 space-y-4">
                 {/* Hatmi İlerleme Card */}
                 <section className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 arch-soft-shadow rounded-[12px] p-4 space-y-3.5">
                     <div className="flex items-start justify-between gap-2">

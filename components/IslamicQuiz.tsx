@@ -79,7 +79,7 @@ export const IslamicQuiz: React.FC<IslamicQuizProps> = ({ onBack }) => {
     };
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
             <header
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
                 style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
@@ -101,7 +101,7 @@ export const IslamicQuiz: React.FC<IslamicQuizProps> = ({ onBack }) => {
                 <div className="w-11 shrink-0" />
             </header>
 
-            <div className="flex-1 flex flex-col p-4 overflow-y-auto no-scrollbar pb-10">
+            <div className="flex-1 min-h-0 flex flex-col p-4 overflow-y-auto no-scrollbar pb-10">
                 {quizState === 'intro' && (
                     <div className="flex flex-col items-center justify-center flex-1 text-center space-y-6 px-4">
                         <div className="w-20 h-20 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[12px] flex items-center justify-center border border-emerald-600/15 dark:border-emerald-500/20 arch-soft-shadow">

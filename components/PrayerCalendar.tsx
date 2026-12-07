@@ -139,7 +139,7 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
       </header>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto no-scrollbar p-3 sm:p-4 pb-10">
+      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-3 sm:p-4 pb-10">
         {/* Month Navigation Bar */}
         <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] border border-limestone-200/10 arch-soft-shadow px-2 py-1.5 flex items-center justify-between gap-2 mb-3">
           <button

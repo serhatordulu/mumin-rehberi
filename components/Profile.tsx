@@ -406,7 +406,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
     }
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950 no-scrollbar">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950 no-scrollbar">
             {/* Header */}
             <header
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
@@ -433,7 +433,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                 </button>
             </header>
 
-            <div className="flex-1 overflow-y-auto no-scrollbar p-4 space-y-5 pb-10">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 space-y-5 pb-10">
                 {/* Level Card */}
                 <div className="bg-slate-900 rounded-[12px] p-5 text-white border border-limestone-200/10 arch-soft-shadow">
                     <div className="flex items-center justify-between gap-3 mb-5">

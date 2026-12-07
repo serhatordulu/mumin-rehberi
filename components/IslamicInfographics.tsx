@@ -370,7 +370,7 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
     }, []);
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
             {/* Header */}
             <header
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
@@ -391,7 +391,7 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
                 <div className="w-11 shrink-0" />
             </header>
 
-            <div className="flex-1 overflow-y-auto no-scrollbar p-4 pb-10 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 pb-10 space-y-4">
                 {/* Summary Cards */}
                 <div className="grid grid-cols-2 gap-3">
                     <StatCard

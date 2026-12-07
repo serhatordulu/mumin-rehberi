@@ -107,6 +107,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                 height: 'var(--vvh, 100dvh)',
                 paddingTop: 'calc(max(var(--sat, 0px), 10px))',
                 paddingBottom: 'calc(max(var(--sab, 0px), 12px))',
+                paddingLeft: 'var(--sal, 0px)',
+                paddingRight: 'var(--sar, 0px)',
             }}
         >
             {/* Top Bar */}

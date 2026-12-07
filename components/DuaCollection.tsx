@@ -7,6 +7,7 @@ import {
 } from './Icons';
 import { Share } from '@capacitor/share';
 import { useApp } from '../contexts/AppContext';
+import { notifyAdTransitionOpportunity } from '../services/adService';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import {
@@ -250,18 +251,22 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             }
             if (selectedCustomDua) {
                 setSelectedCustomDua(null);
+                notifyAdTransitionOpportunity();
                 return true;
             }
             if (showCustomView) {
                 setShowCustomView(false);
+                notifyAdTransitionOpportunity();
                 return true;
             }
             if (selectedDua) {
                 setSelectedDua(null);
+                notifyAdTransitionOpportunity();
                 return true;
             }
             if (selectedCategory) {
                 setSelectedCategory(null);
+                notifyAdTransitionOpportunity();
                 return true;
             }
             return false;
@@ -286,12 +291,16 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     const handleBack = () => {
         if (selectedCustomDua) {
             setSelectedCustomDua(null);
+            notifyAdTransitionOpportunity();
         } else if (showCustomView) {
             setShowCustomView(false);
+            notifyAdTransitionOpportunity();
         } else if (selectedDua) {
             setSelectedDua(null);
+            notifyAdTransitionOpportunity();
         } else if (selectedCategory) {
             setSelectedCategory(null);
+            notifyAdTransitionOpportunity();
         } else {
             onBack();
         }
@@ -514,7 +523,7 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                 : null;
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950 no-scrollbar">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950 no-scrollbar">
             <header
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
                 style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
@@ -566,7 +575,7 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                 )}
             </header>
 
-            <div className="flex-1 overflow-y-auto no-scrollbar p-4 pb-10 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 pb-10 space-y-4">
                 {reminderNotice && (
                     <div
                         className={`p-3 rounded-[10px] border text-xs font-medium flex items-start gap-2.5 ${

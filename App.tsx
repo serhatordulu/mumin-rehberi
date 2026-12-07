@@ -15,6 +15,14 @@ import { MainLayout } from './components/MainLayout';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { AudioProvider } from './contexts/AudioContext';
 import { Onboarding } from './components/Onboarding';
+import { AppRatingModal } from './components/AppRatingModal';
+import {
+    recordAppLaunchAndCheckEligibility,
+    markAppRated,
+    snoozeAppRating,
+    dismissAppRating,
+    openPlayStoreListing,
+} from './services/ratingService';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -57,7 +65,8 @@ const AppContent: React.FC = () => {
       locationPickerOpen, closeLocationPicker,
       triggerBackHandler,
       isOnline: _isOnline, location,
-      themeMode
+      themeMode,
+      isKeyboardOpen,
   } = useApp();
 
   const [showOnboarding, setShowOnboarding] = useState(() => {
@@ -65,7 +74,61 @@ const AppContent: React.FC = () => {
       return !localStorage.getItem('has_seen_onboarding');
   });
 
+  const [pendingRatingPrompt, setPendingRatingPrompt] = useState(false);
+  const [showRatingModal, setShowRatingModal] = useState(false);
+  const [isStoryOpen, setIsStoryOpen] = useState(false);
+
   const startupNotifPromptedRef = useRef(false);
+  const launchCheckedRef = useRef(false);
+
+  useEffect(() => {
+    const handleStoryChange = (event: Event) => {
+      const customEvent = event as CustomEvent<{ active?: boolean }>;
+      setIsStoryOpen(Boolean(customEvent?.detail?.active));
+    };
+    window.addEventListener('story-fullscreen-change', handleStoryChange);
+    return () => window.removeEventListener('story-fullscreen-change', handleStoryChange);
+  }, []);
+
+  useEffect(() => {
+    if (showOnboarding || launchCheckedRef.current) return;
+    launchCheckedRef.current = true;
+    const eligible = recordAppLaunchAndCheckEligibility();
+    if (eligible) {
+      setPendingRatingPrompt(true);
+    }
+  }, [showOnboarding]);
+
+  useEffect(() => {
+    if (
+      !pendingRatingPrompt ||
+      showRatingModal ||
+      showOnboarding ||
+      activeTab !== AppTab.HOME ||
+      showMenu ||
+      locationPickerOpen ||
+      isStoryOpen ||
+      isKeyboardOpen
+    ) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setPendingRatingPrompt(false);
+      setShowRatingModal(true);
+    }, 2500);
+
+    return () => clearTimeout(timer);
+  }, [
+    pendingRatingPrompt,
+    showRatingModal,
+    showOnboarding,
+    activeTab,
+    showMenu,
+    locationPickerOpen,
+    isStoryOpen,
+    isKeyboardOpen,
+  ]);
 
   // Hide native splash, migrate/evict old prayer caches, request notification permission on startup, and sync notifications
   useEffect(() => {
@@ -139,30 +202,58 @@ const AppContent: React.FC = () => {
     if (!Capacitor.isNativePlatform()) return;
 
     let safeAreaHandle: { remove: () => Promise<void> } | null = null;
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    let settleTimer1: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer2: ReturnType<typeof setTimeout> | null = null;
     let isMounted = true;
+
+    const applySafeAreaInsets = (insets?: { top?: number; bottom?: number; left?: number; right?: number } | null) => {
+      if (!isMounted || !insets) return;
+      document.documentElement.style.setProperty('--sat', `${Math.max(0, Math.ceil(insets.top || 0))}px`);
+      document.documentElement.style.setProperty('--sab', `${Math.max(0, Math.ceil(insets.bottom || 0))}px`);
+      document.documentElement.style.setProperty('--sal', `${Math.max(0, Math.ceil(insets.left || 0))}px`);
+      document.documentElement.style.setProperty('--sar', `${Math.max(0, Math.ceil(insets.right || 0))}px`);
+    };
+
+    const refreshSafeAreaInsets = async () => {
+      try {
+        const { insets } = await SafeArea.getSafeAreaInsets();
+        applySafeAreaInsets(insets);
+      } catch {
+        // Ignore transient inset query errors
+      }
+    };
 
     const setupSafeArea = async () => {
       try {
         await StatusBar.setOverlaysWebView({ overlay: true });
-        const { insets } = await SafeArea.getSafeAreaInsets();
-        if (isMounted && insets) {
-          document.documentElement.style.setProperty('--sat', `${insets.top}px`);
-          document.documentElement.style.setProperty('--sab', `${insets.bottom}px`);
-          document.documentElement.style.setProperty('--sal', `${insets.left}px`);
-          document.documentElement.style.setProperty('--sar', `${insets.right}px`);
-        }
+        await refreshSafeAreaInsets();
+        // Re-check once Android DecorView WindowInsets settle after edge-to-edge layout
+        settleTimer1 = setTimeout(() => {
+          if (isMounted) refreshSafeAreaInsets();
+        }, 250);
+        settleTimer2 = setTimeout(() => {
+          if (isMounted) refreshSafeAreaInsets();
+        }, 900);
 
         const handle = await SafeArea.addListener('safeAreaChanged', (data) => {
-          const { insets: nextInsets } = data;
-          document.documentElement.style.setProperty('--sat', `${nextInsets.top}px`);
-          document.documentElement.style.setProperty('--sab', `${nextInsets.bottom}px`);
-          document.documentElement.style.setProperty('--sal', `${nextInsets.left}px`);
-          document.documentElement.style.setProperty('--sar', `${nextInsets.right}px`);
+          applySafeAreaInsets(data?.insets);
         });
         if (isMounted) {
           safeAreaHandle = handle;
         } else {
           handle.remove();
+        }
+
+        const stateHandle = await CapacitorApp.addListener('appStateChange', (state) => {
+          if (state.isActive && isMounted) {
+            refreshSafeAreaInsets();
+          }
+        });
+        if (isMounted) {
+          appStateHandle = stateHandle;
+        } else {
+          stateHandle.remove();
         }
       } catch (e) {
         console.error('SafeArea setup error:', e);
@@ -173,7 +264,10 @@ const AppContent: React.FC = () => {
 
     return () => {
       isMounted = false;
+      if (settleTimer1) clearTimeout(settleTimer1);
+      if (settleTimer2) clearTimeout(settleTimer2);
       safeAreaHandle?.remove();
+      appStateHandle?.remove();
     };
   }, []);
 
@@ -310,6 +404,22 @@ const AppContent: React.FC = () => {
         <Suspense fallback={<PageLoader />}>
            {renderContent()}
         </Suspense>
+        <AppRatingModal
+            isOpen={showRatingModal}
+            onRate={() => {
+                markAppRated();
+                setShowRatingModal(false);
+                openPlayStoreListing();
+            }}
+            onSnooze={() => {
+                snoozeAppRating(3);
+                setShowRatingModal(false);
+            }}
+            onDismiss={() => {
+                dismissAppRating();
+                setShowRatingModal(false);
+            }}
+        />
     </MainLayout>
   );
 };

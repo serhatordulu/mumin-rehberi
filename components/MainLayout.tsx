@@ -423,7 +423,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
             {/* Single-Owner Bottom Safe-Area & Native AdMob Adaptive Banner Spacer */}
             {!isKeyboardOpen && (
                 <div
-                    className={`shrink-0 w-full transition-all duration-300 pointer-events-none ${
+                    className={`shrink-0 w-full pointer-events-none ${
                         showBottomNav ? 'bg-warm-50/95 dark:bg-slate-900/95' : 'bg-warm-200 dark:bg-slate-950'
                     }`}
                     style={{ height: 'calc(var(--sab, 0px) + var(--admob-banner-height, 0px))' }}

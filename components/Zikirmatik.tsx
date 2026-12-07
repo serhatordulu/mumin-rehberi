@@ -266,7 +266,7 @@ export const Zikirmatik: React.FC<ZikirmatikProps> = ({ onBack }) => {
       </header>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col justify-between px-4 pt-3 pb-4 min-h-0 overflow-y-auto no-scrollbar">
+      <div className="flex-1 flex flex-col px-4 pt-3 pb-4 min-h-0 overflow-y-auto no-scrollbar gap-3">
         {/* Top Selection Strip */}
         <div className="shrink-0 space-y-2.5">
           {!isTesbihatMode ? (
@@ -329,7 +329,7 @@ export const Zikirmatik: React.FC<ZikirmatikProps> = ({ onBack }) => {
         </div>
 
         {/* Center Calligraphy & Meaning */}
-        <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-2 min-h-0">
+        <div className="shrink-0 my-auto flex flex-col items-center justify-center text-center px-3 py-2">
           {isCompleted ? (
             <div className="space-y-1.5">
               <h3 className="font-display text-2xl font-medium text-emerald-700 dark:text-emerald-400">
@@ -363,7 +363,7 @@ export const Zikirmatik: React.FC<ZikirmatikProps> = ({ onBack }) => {
         </div>
 
         {/* Bottom Tactile Stone Instrument Dial */}
-        <div className="shrink-0 flex flex-col items-center pb-2">
+        <div className="shrink-0 flex flex-col items-center pt-2 pb-2">
           <div className="relative flex items-center justify-center">
             {/* Reset Button outside dial */}
             <button

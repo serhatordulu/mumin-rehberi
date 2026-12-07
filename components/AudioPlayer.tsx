@@ -119,9 +119,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ onBack }) => {
             </header>
 
             {/* Unified Flex Player Container */}
-            <div className="flex-1 flex flex-col items-center justify-between px-6 py-6 overflow-y-auto no-scrollbar">
+            <div className="flex-1 min-h-0 flex flex-col items-center px-6 py-5 gap-4 overflow-y-auto no-scrollbar">
                 {/* Architectural Disc & Waveform */}
-                <div className="flex-1 flex flex-col items-center justify-center w-full min-h-[210px] py-2">
+                <div className="shrink-0 my-auto flex flex-col items-center justify-center w-full py-2">
                     <div className="relative flex flex-col items-center justify-center">
                         <div
                             className={`w-48 h-48 sm:w-56 sm:h-56 rounded-full bg-slate-900 dark:bg-slate-900 border border-slate-700/80 shadow-xl flex items-center justify-center relative transition-transform duration-500 ${

@@ -873,7 +873,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
           </div>
         </div>
       ) : mode === 'compass' ? (
-        <div className="flex-1 flex flex-col items-center justify-between px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar">
+        <div className="flex-1 flex flex-col items-center px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar">
           {/* Level Guidance Strip (when active) */}
           <div className="w-full max-w-xs shrink-0 min-h-[24px] flex items-center justify-center">
             {sensorStatus === 'active-absolute' && !isLevel && (
@@ -885,7 +885,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
           </div>
 
           {/* Center Architectural Compass Dial */}
-          <div className="flex-1 flex items-center justify-center w-full py-2 relative">
+          <div className="shrink-0 my-auto flex items-center justify-center w-full pt-7 pb-4 relative">
             <div
               className="relative"
               style={{ width: 'min(66vw, 264px)', height: 'min(66vw, 264px)' }}
@@ -1119,12 +1119,12 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
         </div>
       ) : mode === 'map' ? (
         /* Mode 2: Interactive Geodesic Street & Satellite Map */
-        <div className="flex-1 flex flex-col px-4 pb-4 pt-1 min-h-0 gap-2.5">
-          <div className="relative flex-1 min-h-[260px] rounded-[14px] overflow-hidden border border-slate-300/80 dark:border-slate-800 bg-slate-900 arch-soft-shadow">
+        <div className="flex-1 flex flex-col px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar gap-2.5">
+          <div className="relative isolate flex-1 min-h-[190px] sm:min-h-[260px] rounded-[14px] overflow-hidden border border-slate-300/80 dark:border-slate-800 bg-slate-900 arch-soft-shadow">
             <div ref={mapContainerRef} className="w-full h-full touch-none z-10" />
 
             {/* Top-left Layer Switcher (Satellite vs Street) */}
-            <div className="absolute top-3 left-3 z-[400] flex items-center p-1 rounded-[10px] bg-slate-950/80 backdrop-blur-md border border-white/10">
+            <div className="absolute top-3 left-3 z-20 flex items-center p-1 rounded-[10px] bg-slate-950/80 backdrop-blur-md border border-white/10">
               <button
                 onClick={() => setMapLayer('satellite')}
                 className={`min-h-[34px] px-2.5 rounded-[7px] text-xs font-medium whitespace-nowrap transition-colors ${
@@ -1144,7 +1144,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
             </div>
 
             {/* Top-right Map Focus Actions */}
-            <div className="absolute top-3 right-3 z-[400] flex flex-col gap-1.5 items-end">
+            <div className="absolute top-3 right-3 z-20 flex flex-col gap-1.5 items-end">
               <button
                 onClick={focusBuildingOnMap}
                 className="min-h-[36px] px-2.5 rounded-[9px] bg-slate-950/80 backdrop-blur-md border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 active:scale-95 transition-transform whitespace-nowrap"
@@ -1179,7 +1179,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
         </div>
       ) : (
         /* Mode 3: Astronomical Sun & Shadow Qibla Alignment */
-        <div className="flex-1 flex flex-col justify-between px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar gap-3">
+        <div className="flex-1 flex flex-col px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar gap-3">
           {/* Reference Selector: Face Sun / Align Shadow / North */}
           <div className="grid grid-cols-3 gap-1.5 shrink-0">
             {[
@@ -1202,7 +1202,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
           </div>
 
           {/* Solar Dial */}
-          <div className="flex-1 flex items-center justify-center py-1">
+          <div className="shrink-0 my-auto flex items-center justify-center pt-5 pb-2">
             <div
               className="relative"
               style={{ width: 'min(62vw, 246px)', height: 'min(62vw, 246px)' }}

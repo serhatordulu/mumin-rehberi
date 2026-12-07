@@ -253,7 +253,7 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 
     if (view === 'download') {
         return (
-            <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950">
+            <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
                 <header
                     className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0"
                     style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
@@ -273,7 +273,8 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                     <div className="w-11 shrink-0" />
                 </header>
 
-                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col items-center p-6 text-center">
+                    <div className="my-auto flex flex-col items-center">
                     <div className="w-20 h-20 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[12px] flex items-center justify-center mb-6 border border-emerald-600/15 dark:border-emerald-500/20">
                         {error ? <WifiOff size={36} /> : <Download size={36} />}
                     </div>
@@ -321,6 +322,7 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                             </div>
                         )}
                     </div>
+                    </div>
                 </div>
             </div>
         );
@@ -329,7 +331,7 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     const activeList = isSearching ? searchResults : hadiths;
 
     return (
-        <div className="h-full flex flex-col bg-warm-200 dark:bg-slate-950 no-scrollbar">
+        <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950 no-scrollbar">
             {/* Header */}
             <header
                 className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
@@ -392,7 +394,7 @@ export const HadithReader: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </div>
 
             {/* List */}
-            <div className="flex-1 overflow-y-auto no-scrollbar">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
                 {loadingPage ? (
                     <HadithListSkeleton />
                 ) : activeList.length > 0 ? (

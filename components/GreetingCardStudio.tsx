@@ -512,7 +512,10 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({ onBack }
 
       {/* Inline Toast Feedback */}
       {feedback && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[160] px-4 py-2 rounded-[10px] bg-emerald-700 text-white text-xs font-semibold shadow-lg whitespace-nowrap">
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-[160] max-w-[calc(100vw-32px)] truncate px-4 py-2 rounded-[10px] bg-emerald-700 text-white text-xs font-semibold shadow-lg whitespace-nowrap"
+          style={{ top: 'calc(max(var(--sat, 0px), 10px) + 58px)' }}
+        >
           {feedback}
         </div>
       )}

@@ -5,6 +5,7 @@ import { Share } from '@capacitor/share';
 import { recordReadingActivity } from '../services/statsService';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import { useApp } from '../contexts/AppContext';
+import { notifyAdTransitionOpportunity } from '../services/adService';
 
 interface Story {
     id: number;
@@ -217,6 +218,7 @@ export const IslamicLibrary: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         return registerBackHandler('library-story', () => {
             if (selectedStory) {
                 setSelectedStory(null);
+                notifyAdTransitionOpportunity();
                 return true;
             }
             return false;
@@ -280,8 +282,12 @@ export const IslamicLibrary: React.FC<{ onBack: () => void }> = ({ onBack }) => 
             >
                 <button
                     onClick={() => {
-                        if (selectedStory) setSelectedStory(null);
-                        else onBack();
+                        if (selectedStory) {
+                            setSelectedStory(null);
+                            notifyAdTransitionOpportunity();
+                        } else {
+                            onBack();
+                        }
                     }}
                     aria-label="Geri"
                     className="min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all shrink-0"
