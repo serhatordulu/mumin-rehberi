@@ -1,7 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotificationSchema } from '@capacitor/local-notifications';
 import { Coordinates, PrayerTimeData } from '../types';
-import { NotificationService, ExactAlarmStatus } from '../services/notificationService';
+import {
+  NotificationService,
+  ExactAlarmStatus,
+  getChannelIdForNotificationVolume,
+} from '../services/notificationService';
 import { cleanTimeString, fetchMultiDayPrayerTimes } from '../services/prayerService';
 
 export const PRAYER_ALARM_DAYS = 7;
@@ -28,9 +32,54 @@ const PRAYER_ALARMS_KEY = 'prayer_alarms';
 const PRAYER_OFFSETS_KEY = 'prayer_alarm_offsets';
 const SCHEDULED_PRAYER_IDS_KEY = 'prayer_scheduled_ids_v1';
 const USER_LOCATION_KEY = 'user_location';
+export const PRAYER_PROFILES_STORAGE_KEY = 'prayer_alarm_profiles_v1';
+
+export interface PrayerAlarmProfilesConfig {
+  kerahatWarning: boolean;
+  teheccudAlarm: boolean;
+  cumaKehfAlarm: boolean;
+  ramadanAlert: boolean;
+}
+
+export const DEFAULT_PRAYER_PROFILES_CONFIG: PrayerAlarmProfilesConfig = {
+  kerahatWarning: false,
+  teheccudAlarm: false,
+  cumaKehfAlarm: false,
+  ramadanAlert: false,
+};
+
+export const loadPrayerProfilesConfig = (): PrayerAlarmProfilesConfig => {
+  if (typeof window === 'undefined') return { ...DEFAULT_PRAYER_PROFILES_CONFIG };
+  try {
+    const raw = localStorage.getItem(PRAYER_PROFILES_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PRAYER_PROFILES_CONFIG };
+    const parsed = JSON.parse(raw);
+    return {
+      kerahatWarning: Boolean(parsed?.kerahatWarning),
+      teheccudAlarm: Boolean(parsed?.teheccudAlarm),
+      cumaKehfAlarm: Boolean(parsed?.cumaKehfAlarm),
+      ramadanAlert: Boolean(parsed?.ramadanAlert),
+    };
+  } catch {
+    return { ...DEFAULT_PRAYER_PROFILES_CONFIG };
+  }
+};
+
+export const savePrayerProfilesConfig = (cfg: PrayerAlarmProfilesConfig): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(PRAYER_PROFILES_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // Storage unavailable
+  }
+};
 
 export const buildPrayerAlarmNotificationId = (dayOffset: number, prayerIndex: number): number => {
   return 2000 + dayOffset * 10 + prayerIndex;
+};
+
+const buildSpecialAlarmNotificationId = (dayOffset: number, slotIndex: number): number => {
+  return 3000 + dayOffset * 10 + slotIndex;
 };
 
 const buildBodyText = (prayerName: string, offset: number): string => {
@@ -106,8 +155,9 @@ const saveTrackedPrayerIds = (ids: number[]): void => {
 const buildAllKnownPrayerAlarmIds = (extraIds: number[]): number[] => {
   const idSet = new Set<number>([1, 2, 3, 4, 5, 6, ...extraIds]);
   for (let day = 0; day < PRAYER_ALARM_DAYS; day++) {
-    for (let pIdx = 1; pIdx <= 6; pIdx++) {
+    for (let pIdx = 1; pIdx <= 9; pIdx++) {
       idSet.add(buildPrayerAlarmNotificationId(day, pIdx));
+      idSet.add(buildSpecialAlarmNotificationId(day, pIdx));
     }
   }
   return Array.from(idSet);
@@ -120,8 +170,19 @@ export interface ResyncAlarmsOptions {
   diyanetDistrictId?: string;
   alarmsOverride?: Record<string, boolean>;
   offsetsOverride?: Record<string, number>;
+  profilesOverride?: PrayerAlarmProfilesConfig;
   fallbackTodayTimes?: PrayerTimeData | null;
 }
+
+const isRamadanDate = (d: Date): boolean => {
+  try {
+    const parts = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', { month: 'numeric' }).formatToParts(d);
+    const mPart = parts.find((p) => p.type === 'month')?.value;
+    return Number(mPart) === 9;
+  } catch {
+    return false;
+  }
+};
 
 export const resyncSevenDayPrayerAlarms = async (
   options: ResyncAlarmsOptions = {}
@@ -138,25 +199,35 @@ export const resyncSevenDayPrayerAlarms = async (
 
     const alarms = options.alarmsOverride ?? loadStoredAlarms();
     const offsets = options.offsetsOverride ?? loadStoredOffsets();
-
-    const prevTracked = loadTrackedPrayerIds();
-    const pendingByType = await NotificationService.getPendingByExtraType('prayer_alarm');
-    const allIdsToCancel = buildAllKnownPrayerAlarmIds([...prevTracked, ...pendingByType]);
-    await NotificationService.cancelMany(allIdsToCancel);
+    const profilesCfg = options.profilesOverride ?? loadPrayerProfilesConfig();
 
     const enabledPrayers = Object.entries(alarms)
       .filter(([, isEnabled]) => Boolean(isEnabled))
       .map(([name]) => name)
       .filter((name) => Boolean(PRAYER_ID_MAP[name] && PRAYER_KEY_MAP[name]));
 
-    if (enabledPrayers.length === 0) {
+    const hasSpecialEnabled =
+      profilesCfg.kerahatWarning ||
+      profilesCfg.teheccudAlarm ||
+      profilesCfg.cumaKehfAlarm ||
+      profilesCfg.ramadanAlert;
+
+    const cancelAllPrayerAlarms = async () => {
+      const prevTracked = loadTrackedPrayerIds();
+      const pendingByType = await NotificationService.getPendingByExtraType('prayer_alarm');
+      const pendingSpecial = await NotificationService.getPendingByExtraType('prayer_special');
+      const allIdsToCancel = buildAllKnownPrayerAlarmIds([...prevTracked, ...pendingByType, ...pendingSpecial]);
+      await NotificationService.cancelMany(allIdsToCancel);
+    };
+
+    if (enabledPrayers.length === 0 && !hasSpecialEnabled) {
+      await cancelAllPrayerAlarms();
       saveTrackedPrayerIds([]);
       return { scheduledCount: 0 };
     }
 
     const hasPermission = await NotificationService.hasPermission();
     if (!hasPermission) {
-      saveTrackedPrayerIds([]);
       return { scheduledCount: 0, permissionMissing: true };
     }
 
@@ -177,9 +248,18 @@ export const resyncSevenDayPrayerAlarms = async (
       });
     }
 
+    if (multiDayEntries.length === 0) {
+      // Keep previously scheduled pending alarms intact when completely offline without cache
+      const prevTracked = loadTrackedPrayerIds();
+      return { scheduledCount: prevTracked.length, exactAlarmStatus };
+    }
+
+    await cancelAllPrayerAlarms();
+
     const nowMs = Date.now();
     const notifications: LocalNotificationSchema[] = [];
     const scheduledIds: number[] = [];
+    const channelId = getChannelIdForNotificationVolume();
 
     multiDayEntries.forEach((dayEntry, dayOffset) => {
       for (const prayerName of enabledPrayers) {
@@ -205,6 +285,7 @@ export const resyncSevenDayPrayerAlarms = async (
           id: notifId,
           title: 'Vakit Hatırlatıcı',
           body: buildBodyText(prayerName, offsetMinutes),
+          channelId,
           schedule: { at: scheduleDate, allowWhileIdle: true },
           actionTypeId: '',
           extra: {
@@ -213,6 +294,108 @@ export const resyncSevenDayPrayerAlarms = async (
             dayOffset,
           },
         });
+      }
+
+      // Special alarms: Teheccüd (45 dk before İmsak)
+      if (profilesCfg.teheccudAlarm && dayEntry.times.Imsak) {
+        const [ih, im] = cleanTimeString(dayEntry.times.Imsak).split(':').map(Number);
+        if (Number.isFinite(ih) && Number.isFinite(im)) {
+          const d = new Date(dayEntry.date);
+          d.setHours(ih, im, 0, 0);
+          d.setMinutes(d.getMinutes() - 45);
+          if (d.getTime() > nowMs) {
+            const nid = buildSpecialAlarmNotificationId(dayOffset, 1);
+            scheduledIds.push(nid);
+            notifications.push({
+              id: nid,
+              title: 'Teheccüd & Seher Vakti',
+              body: 'İmsak vaktine 45 dakika kaldı. Seher bereketini değerlendirebilirsiniz.',
+              channelId,
+              schedule: { at: d, allowWhileIdle: true },
+              extra: { type: 'prayer_special', kind: 'teheccud', dayOffset },
+            });
+          }
+        }
+      }
+
+      // Special alarms: Kerahat Uyarısı (50 dk before Akşam)
+      if (profilesCfg.kerahatWarning && dayEntry.times.Maghrib) {
+        const [mh, mm] = cleanTimeString(dayEntry.times.Maghrib).split(':').map(Number);
+        if (Number.isFinite(mh) && Number.isFinite(mm)) {
+          const d = new Date(dayEntry.date);
+          d.setHours(mh, mm, 0, 0);
+          d.setMinutes(d.getMinutes() - 50);
+          if (d.getTime() > nowMs) {
+            const nid = buildSpecialAlarmNotificationId(dayOffset, 2);
+            scheduledIds.push(nid);
+            notifications.push({
+              id: nid,
+              title: 'İkindi Vakti Hatırlatması',
+              body: 'Akşam ezanına 50 dakika kaldı, kerahat vakti yaklaşıyor.',
+              channelId,
+              schedule: { at: d, allowWhileIdle: true },
+              extra: { type: 'prayer_special', kind: 'kerahat', dayOffset },
+            });
+          }
+        }
+      }
+
+      // Special alarms: Cuma Salâ & Kehf (Fridays at 10:30)
+      if (profilesCfg.cumaKehfAlarm && dayEntry.date.getDay() === 5) {
+        const d = new Date(dayEntry.date);
+        d.setHours(10, 30, 0, 0);
+        if (d.getTime() > nowMs) {
+          const nid = buildSpecialAlarmNotificationId(dayOffset, 3);
+          scheduledIds.push(nid);
+          notifications.push({
+            id: nid,
+            title: 'Cuma Bereketi',
+            body: 'Cumanız mübarek olsun. Kehf Suresi okumayı ve salavat getirmeyi unutmayın.',
+            channelId,
+            schedule: { at: d, allowWhileIdle: true },
+            extra: { type: 'prayer_special', kind: 'cuma', dayOffset },
+          });
+        }
+      }
+
+      // Special alarms: Ramazan Sahur & İftar hatırlatıcıları
+      if (profilesCfg.ramadanAlert && isRamadanDate(dayEntry.date)) {
+        if (dayEntry.times.Imsak) {
+          const [ih, im] = cleanTimeString(dayEntry.times.Imsak).split(':').map(Number);
+          const sahur = new Date(dayEntry.date);
+          sahur.setHours(ih, im, 0, 0);
+          sahur.setMinutes(sahur.getMinutes() - 35);
+          if (sahur.getTime() > nowMs) {
+            const nid = buildSpecialAlarmNotificationId(dayOffset, 4);
+            scheduledIds.push(nid);
+            notifications.push({
+              id: nid,
+              title: 'Ramazan Sahur Hatırlatması',
+              body: 'İmsak vaktine 35 dakika kaldı. Niyet etmeyi unutmayın.',
+              channelId,
+              schedule: { at: sahur, allowWhileIdle: true },
+              extra: { type: 'prayer_special', kind: 'sahur', dayOffset },
+            });
+          }
+        }
+        if (dayEntry.times.Maghrib) {
+          const [ah, am] = cleanTimeString(dayEntry.times.Maghrib).split(':').map(Number);
+          const iftar = new Date(dayEntry.date);
+          iftar.setHours(ah, am, 0, 0);
+          iftar.setMinutes(iftar.getMinutes() - 10);
+          if (iftar.getTime() > nowMs) {
+            const nid = buildSpecialAlarmNotificationId(dayOffset, 5);
+            scheduledIds.push(nid);
+            notifications.push({
+              id: nid,
+              title: 'İftara 10 Dakika',
+              body: 'İftar vakti yaklaştı. Allah orucunuzu kabul etsin.',
+              channelId,
+              schedule: { at: iftar, allowWhileIdle: true },
+              extra: { type: 'prayer_special', kind: 'iftar', dayOffset },
+            });
+          }
+        }
       }
     });
 

@@ -9,10 +9,10 @@ import {
     Vibrate, VibrateOff, Users, Globe, AppIcon, ChevronRight, WifiOff
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
-import { LocationPickerModal } from './LocationPickerModal';
 import { PortalSheet } from './PortalOverlay';
 import { normalizeTurkishSearch } from '../data/turkey_data';
 import { launchExternalUri } from '../services/ratingService';
+import { AudioMiniPlayer } from './AudioMiniPlayer';
 
 interface MainLayoutProps {
     children: React.ReactNode;
@@ -178,12 +178,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
         themeMode, setThemeMode,
         vibrationEnabled, setVibrationEnabled,
         isKeyboardOpen,
-        isOnline,
-        locationPickerOpen,
-        locationIssueReason,
-        locationPickerSubtitle,
-        locationPickerHighlightSearch,
-        closeLocationPicker
+        isOnline
     } = useApp();
 
     const [showThemeMenu, setShowThemeMenu] = useState(false);
@@ -377,6 +372,8 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                     {children}
                 </div>
             </main>
+
+            {!isKeyboardOpen && <AudioMiniPlayer />}
 
             {showBottomNav && !isKeyboardOpen && (
                 <div className="shrink-0 bg-warm-50/[0.98] dark:bg-slate-900/[0.98] border-t border-slate-200/90 dark:border-slate-800 relative z-50 w-full">
@@ -596,14 +593,6 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
                     </div>
                 )}
             </PortalSheet>
-
-            <LocationPickerModal
-                isOpen={locationPickerOpen}
-                onClose={closeLocationPicker}
-                subtitle={locationPickerSubtitle}
-                issueReason={locationIssueReason}
-                highlightSearch={locationPickerHighlightSearch}
-            />
         </div>
     );
 };

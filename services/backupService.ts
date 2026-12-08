@@ -1,31 +1,95 @@
 import { Share } from '@capacitor/share';
 import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 
 export const BACKUP_SCHEMA_APP = 'mumin-rehberi';
 export const BACKUP_SCHEMA_VERSION = 1;
-const MAX_BACKUP_BYTES = 1024 * 1024; // 1 MB
+const MAX_BACKUP_BYTES = 2 * 1024 * 1024; // 2 MB
+const LAST_BACKUP_KEY = 'last_backup_at_v1';
+const BACKUP_REMINDER_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const EXACT_USER_DATA_KEYS = new Set([
   'kaza_counts',
+  'kaza_history_v1',
+  'kaza_daily_goal_v1',
   'user_stats',
   'daily_tasks',
   'tasks_date',
   'custom_tesbihat_sequence',
   'prayer_alarms',
   'prayer_alarm_offsets',
+  'prayer_alarm_profiles_v1',
   'holiday_reminders_v2',
+  'custom_holidays_v1',
+  'wisdom_favorites_v1',
   'theme_mode',
   'vibration_enabled',
   'daily_engagement_notifications_enabled',
   'hatim_progress_v1',
   'custom_duas_v1',
+  'dua_favorites_v1',
   'quran_reading_mode_v1',
+  'quran_bookmarks_v1',
+  'quran_reader_prefs_v1',
+  'quran_last_position_v1',
+  'audio_prefs_v1',
+  'zikir_slots_v1',
+  'zikir_active_slot_v1',
+  'zikir_sound_enabled',
+  'zikir_history_v1',
+  'hadith_favorites_v1',
+  'hadith_notes_v1',
+  'hadith_last_page_v1',
+  'hadith_font_size_v1',
+  'notification_volume_level_v1',
+  'name_favorites_v1',
+  'zakat_history_v1',
+  'mosque_favorites_v1',
+  'quiz_wrong_ids_v1',
+  'library_read_ids_v1',
+  'gemini_threads_v1',
+  'gemini_pinned_notes_v1',
+]);
+
+const PASSTHROUGH_JSON_KEYS = new Set([
+  'kaza_history_v1',
+  'prayer_alarm_profiles_v1',
+  'custom_holidays_v1',
+  'wisdom_favorites_v1',
+  'dua_favorites_v1',
+  'quran_bookmarks_v1',
+  'quran_reader_prefs_v1',
+  'quran_last_position_v1',
+  'audio_prefs_v1',
+  'zikir_slots_v1',
+  'zikir_history_v1',
+  'hadith_favorites_v1',
+  'hadith_notes_v1',
+  'name_favorites_v1',
+  'zakat_history_v1',
+  'mosque_favorites_v1',
+  'quiz_wrong_ids_v1',
+  'library_read_ids_v1',
+  'gemini_threads_v1',
+  'gemini_pinned_notes_v1',
 ]);
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const isPlainObject = (val: unknown): val is Record<string, unknown> =>
   Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+
+const hasForbiddenKeysDeep = (obj: unknown, depth = 0): boolean => {
+  if (depth > 8 || !obj || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) {
+    return obj.some((item) => hasForbiddenKeysDeep(item, depth + 1));
+  }
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(k)) return true;
+    if (hasForbiddenKeysDeep(v, depth + 1)) return true;
+  }
+  return false;
+};
 
 const isAllowedUserDataKey = (key: string): boolean => {
   if (!key || key.length > 80 || FORBIDDEN_KEYS.has(key)) return false;
@@ -40,14 +104,25 @@ const isFiniteNumInRange = (val: unknown, min: number, max: number): val is numb
   typeof val === 'number' && Number.isFinite(val) && val >= min && val <= max;
 
 const validateEntryValue = (key: string, value: unknown): value is string => {
-  if (typeof value !== 'string' || value.length > 200000) return false;
+  if (typeof value !== 'string' || value.length > 500000) return false;
 
   try {
     if (key === 'theme_mode') {
       return value === 'light' || value === 'dark' || value === 'system' || value === 'dynamic';
     }
-    if (key === 'vibration_enabled' || key === 'daily_engagement_notifications_enabled') {
+    if (
+      key === 'vibration_enabled' ||
+      key === 'daily_engagement_notifications_enabled' ||
+      key === 'zikir_sound_enabled'
+    ) {
       return value === 'true' || value === 'false';
+    }
+    if (key === 'notification_volume_level_v1') {
+      return value === 'high' || value === 'medium' || value === 'low';
+    }
+    if (key === 'hadith_font_size_v1') {
+      const n = Number(value);
+      return Number.isFinite(n) && n >= 0.6 && n <= 2.5;
     }
     if (key === 'quran_reading_mode_v1') {
       return value === 'daylight' || value === 'sepia' || value === 'night';
@@ -55,18 +130,30 @@ const validateEntryValue = (key: string, value: unknown): value is string => {
     if (key === 'tasks_date') {
       return value.trim().length > 0 && value.length <= 64;
     }
-    if (key === 'zikir_count' || key === 'zikir_target' || key.startsWith('daily_zikir_')) {
+    if (
+      key === 'zikir_count' ||
+      key === 'zikir_target' ||
+      key === 'kaza_daily_goal_v1' ||
+      key === 'hadith_last_page_v1' ||
+      key.startsWith('daily_zikir_')
+    ) {
       const n = Number(value);
       return Number.isInteger(n) && n >= 0 && n <= 10000000;
     }
     if (key === 'zikir_name') {
       return value.trim().length > 0 && value.length <= 120;
     }
+    if (PASSTHROUGH_JSON_KEYS.has(key)) {
+      const parsed = JSON.parse(value);
+      if (hasForbiddenKeysDeep(parsed)) return false;
+      return isPlainObject(parsed) || Array.isArray(parsed);
+    }
     if (key.startsWith('zikir_')) {
       return value.length <= 500;
     }
 
     const parsed = JSON.parse(value);
+    if (hasForbiddenKeysDeep(parsed)) return false;
 
     if (key === 'kaza_counts') {
       if (!isPlainObject(parsed)) return false;
@@ -195,6 +282,43 @@ const validateEntryValue = (key: string, value: unknown): value is string => {
   }
 };
 
+export const getLastBackupAt = (): number | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_BACKUP_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+};
+
+export const markBackupCompleted = (): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_BACKUP_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage error
+  }
+};
+
+export const shouldRemindMonthlyBackup = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const statsRaw = localStorage.getItem('user_stats');
+    if (!statsRaw) return false;
+    const last = getLastBackupAt();
+    if (!last) {
+      const parsed = JSON.parse(statsRaw);
+      return Number(parsed?.totalDaysActive || 0) >= 7;
+    }
+    return Date.now() - last > BACKUP_REMINDER_INTERVAL_MS;
+  } catch {
+    return false;
+  }
+};
+
 export interface BackupPayload {
   app: typeof BACKUP_SCHEMA_APP;
   version: typeof BACKUP_SCHEMA_VERSION;
@@ -230,12 +354,33 @@ export const exportUserDataBackup = async (): Promise<{ method: 'share' | 'downl
   const filename = `mumin-rehberi-yedek-${datePart}.json`;
 
   if (Capacitor.isNativePlatform()) {
-    await Share.share({
-      title: 'Mümin Rehberi Veri Yedeği',
-      text: jsonString,
-      dialogTitle: 'Yedeği Kaydet veya Paylaş',
-    });
-    return { method: 'share', count };
+    try {
+      const written = await Filesystem.writeFile({
+        path: filename,
+        data: jsonString,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+      await Share.share({
+        title: 'Mümin Rehberi Veri Yedeği',
+        files: [written.uri],
+        dialogTitle: 'Yedeği Kaydet veya Paylaş',
+      });
+      markBackupCompleted();
+      return { method: 'share', count };
+    } catch (fileShareErr) {
+      if (jsonString.length < 150_000) {
+        await Share.share({
+          title: 'Mümin Rehberi Veri Yedeği',
+          text: jsonString,
+          dialogTitle: 'Yedeği Kaydet veya Paylaş',
+        });
+        markBackupCompleted();
+        return { method: 'share', count };
+      }
+      throw fileShareErr;
+    }
   }
 
   const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
@@ -247,6 +392,7 @@ export const exportUserDataBackup = async (): Promise<{ method: 'share' | 'downl
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  markBackupCompleted();
   return { method: 'download', count };
 };
 
@@ -257,7 +403,7 @@ export const restoreUserDataFromJson = (
     return { ok: false, error: 'Yedek dosyası boş.' };
   }
   if (rawText.length > MAX_BACKUP_BYTES) {
-    return { ok: false, error: 'Yedek dosyası çok büyük (en fazla 1 MB).' };
+    return { ok: false, error: 'Yedek dosyası çok büyük (en fazla 2 MB).' };
   }
 
   let parsed: unknown;

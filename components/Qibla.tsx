@@ -18,6 +18,9 @@ import {
   Target,
   Layers,
   RotateCcw,
+  Camera,
+  Volume2,
+  VolumeX,
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet } from './PortalOverlay';
@@ -154,6 +157,114 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
     () => getSolarGuidance(lat, lon, qiblaAngle, sunNow),
     [lat, lon, qiblaAngle, sunNow]
   );
+
+  // AR camera & alignment chime toggles
+  const [arEnabled, setArEnabled] = useState(false);
+  const [arError, setArError] = useState<string | null>(null);
+  const [chimeEnabled, setChimeEnabled] = useState(true);
+  const arVideoRef = useRef<HTMLVideoElement | null>(null);
+  const arStreamRef = useRef<MediaStream | null>(null);
+  const chimeCtxRef = useRef<AudioContext | null>(null);
+  const chimeEnabledRef = useRef(true);
+
+  useEffect(() => {
+    chimeEnabledRef.current = chimeEnabled;
+  }, [chimeEnabled]);
+
+  const playAlignmentChime = useCallback(() => {
+    if (!chimeEnabledRef.current || typeof window === 'undefined') return;
+    try {
+      const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return;
+      if (!chimeCtxRef.current || chimeCtxRef.current.state === 'closed') {
+        chimeCtxRef.current = new Ctor();
+      }
+      const ctx = chimeCtxRef.current;
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      const now = ctx.currentTime;
+      [659.25, 880].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.08 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.08 + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.08);
+        osc.stop(now + idx * 0.08 + 0.36);
+      });
+    } catch {
+      // Audio playback blocked or unsupported
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      try {
+        void chimeCtxRef.current?.close();
+      } catch {
+        // Ignore cleanup failure
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const stopStream = () => {
+      if (arStreamRef.current) {
+        arStreamRef.current.getTracks().forEach((t) => t.stop());
+        arStreamRef.current = null;
+      }
+      if (arVideoRef.current) {
+        arVideoRef.current.srcObject = null;
+      }
+    };
+
+    if (!arEnabled || mode !== 'compass') {
+      stopStream();
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setArError('Bu cihazda kamera desteği bulunamadı.');
+      setArEnabled(false);
+      return;
+    }
+
+    let cancelled = false;
+    setArError(null);
+
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        arStreamRef.current = stream;
+        if (arVideoRef.current) {
+          arVideoRef.current.srcObject = stream;
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const errName = (err as { name?: string })?.name || '';
+        setArError(
+          errName === 'NotAllowedError'
+            ? 'Kamera izni verilmedi. Tarayıcı/uygulama ayarlarından kamera iznini açabilirsiniz.'
+            : 'Arka kamera başlatılamadı.'
+        );
+        setArEnabled(false);
+      });
+
+    return () => {
+      cancelled = true;
+      stopStream();
+    };
+  }, [arEnabled, mode]);
 
   // Map mode state & refs
   const [mapLayer, setMapLayer] = useState<MapLayerType>('satellite');
@@ -494,22 +605,25 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
       const diffFromQibla = Math.abs(shortestSignedAngleDiff(qiblaAngle, smoothedMod));
       const alignedNow = hasFirstSampleRef.current && diffFromQibla <= ALIGN_TOLERANCE_DEG;
 
-      // Haptics on lock & near-target
-      if (vibrationEnabled && navigator.vibrate) {
-        if (alignedNow && !previousAlignedRef.current) {
-          previousAlignedRef.current = true;
+      // Haptics & optional chime on lock & near-target
+      if (alignedNow && !previousAlignedRef.current) {
+        previousAlignedRef.current = true;
+        if (vibrationEnabled && navigator.vibrate) {
           navigator.vibrate([65, 40, 65]);
-        } else if (!alignedNow && previousAlignedRef.current) {
-          previousAlignedRef.current = false;
-        } else if (
-          hasFirstSampleRef.current &&
-          !alignedNow &&
-          diffFromQibla < 15 &&
-          now - lastNearVibrateRef.current > 650
-        ) {
-          navigator.vibrate(10);
-          lastNearVibrateRef.current = now;
         }
+        playAlignmentChime();
+      } else if (!alignedNow && previousAlignedRef.current) {
+        previousAlignedRef.current = false;
+      } else if (
+        vibrationEnabled &&
+        navigator.vibrate &&
+        hasFirstSampleRef.current &&
+        !alignedNow &&
+        diffFromQibla < 15 &&
+        now - lastNearVibrateRef.current > 650
+      ) {
+        navigator.vibrate(10);
+        lastNearVibrateRef.current = now;
       }
 
       // Throttle React text/badge updates (~12Hz) so SVG dial never stutters
@@ -532,7 +646,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
       manualDetachRef.current?.();
       manualDetachRef.current = null;
     };
-  }, [mode, hasCoords, qiblaAngle, vibrationEnabled, attachCompassListeners]);
+  }, [mode, hasCoords, qiblaAngle, vibrationEnabled, attachCompassListeners, playAlignmentChime]);
 
   // --- MAP MODE (Leaflet Geodesic Street & Satellite View) ---
   useEffect(() => {
@@ -874,18 +988,113 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
         </div>
       ) : mode === 'compass' ? (
         <div className="flex-1 flex flex-col items-center px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar">
-          {/* Level Guidance Strip (when active) */}
-          <div className="w-full max-w-xs shrink-0 min-h-[24px] flex items-center justify-center">
-            {sensorStatus === 'active-absolute' && !isLevel && (
-              <div className="flex items-center justify-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-medium py-0.5">
-                <AppIcon icon={Target} size={13} />
-                <span>Daha net ölçüm için telefonu yere paralel tutun ({tiltDeg}°)</span>
+          {/* AR & Chime Toolbar + Level Guidance */}
+          <div className="w-full max-w-xs shrink-0 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setArError(null);
+                  setArEnabled((v) => !v);
+                }}
+                className={`min-h-[36px] px-3 rounded-[8px] border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  arEnabled
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : 'bg-warm-50 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <AppIcon icon={Camera} size={14} />
+                <span>{arEnabled ? 'Pusulaya Dön' : 'AR Kamera'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setChimeEnabled((v) => !v)}
+                className={`min-h-[36px] px-3 rounded-[8px] border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  chimeEnabled
+                    ? 'bg-warm-50 dark:bg-slate-900 border-emerald-500/40 text-emerald-700 dark:text-emerald-400'
+                    : 'bg-warm-100 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <AppIcon icon={chimeEnabled ? Volume2 : VolumeX} size={14} />
+                <span>{chimeEnabled ? 'Sesli İkaz Açık' : 'Sesli İkaz Kapalı'}</span>
+              </button>
+            </div>
+
+            {arError && (
+              <div className="px-3 py-2 rounded-[8px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 text-center">
+                {arError}
               </div>
             )}
+
+            <div className="min-h-[20px] flex items-center justify-center">
+              {sensorStatus === 'active-absolute' && !isLevel && !arEnabled && (
+                <div className="flex items-center justify-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-medium py-0.5">
+                  <AppIcon icon={Target} size={13} />
+                  <span>Daha net ölçüm için telefonu yere paralel tutun ({tiltDeg}°)</span>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Center Architectural Compass Dial */}
-          <div className="shrink-0 my-auto flex items-center justify-center w-full pt-7 pb-4 relative">
+          {arEnabled ? (
+            /* AR Camera Qibla HUD Overlay */
+            <div className="shrink-0 my-auto w-full max-w-xs py-2">
+              <div
+                className={`relative w-full h-[272px] rounded-[16px] overflow-hidden bg-slate-950 border-2 transition-colors shadow-xl ${
+                  isAligned ? 'border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.45)]' : 'border-slate-700'
+                }`}
+              >
+                <video
+                  ref={arVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-slate-950/50 via-transparent to-slate-950/70 pointer-events-none" />
+
+                {/* Top HUD */}
+                <div className="absolute top-3 inset-x-3 flex items-center justify-between text-[11px] font-mono text-white">
+                  <span className="px-2 py-1 rounded-[6px] bg-slate-950/75 backdrop-blur-sm">
+                    Yön: {Math.round(displayHeading)}°
+                  </span>
+                  <span className="px-2 py-1 rounded-[6px] bg-slate-950/75 backdrop-blur-sm text-gold-300">
+                    Kıble: {Math.round(qiblaAngle)}°
+                  </span>
+                </div>
+
+                {/* Center Alignment Reticle */}
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <div
+                    className={`w-24 h-24 rounded-full border-2 flex flex-col items-center justify-center transition-all ${
+                      isAligned
+                        ? 'bg-emerald-600/35 border-emerald-300 scale-105'
+                        : 'bg-slate-950/35 border-white/55'
+                    }`}
+                  >
+                    <AppIcon
+                      icon={KaabaIcon}
+                      size={28}
+                      className={isAligned ? 'text-white' : 'text-gold-300'}
+                    />
+                    <span className="text-[11px] font-semibold text-white mt-1">
+                      {isAligned ? 'Hizalandı' : signedDiff > 0 ? `Sağa ${absTurnDeg}°` : `Sola ${absTurnDeg}°`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Bottom Hint */}
+                <div className="absolute bottom-3 inset-x-3 text-center">
+                  <span className="inline-block px-3 py-1 rounded-full bg-slate-950/75 backdrop-blur-sm text-[11px] font-medium text-white">
+                    {isAligned ? 'Kıble yönüne bakıyorsunuz' : 'Kamerayı ok yönüne doğru çevirin'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Center Architectural Compass Dial */
+            <div className="shrink-0 my-auto flex items-center justify-center w-full pt-5 pb-4 relative">
             <div
               className="relative"
               style={{ width: 'min(66vw, 264px)', height: 'min(66vw, 264px)' }}
@@ -1069,6 +1278,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
               )}
             </div>
           </div>
+          )}
 
           {/* Bottom Precision Readout */}
           <div className="shrink-0 w-full max-w-xs space-y-2">

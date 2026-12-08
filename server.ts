@@ -419,6 +419,151 @@ const fetchLiveGoldPriceFromVettedSources = async (): Promise<{
   return null;
 };
 
+interface MarketRatesSnapshot {
+  goldGram24: number;
+  silverGram: number;
+  usd: number;
+  eur: number;
+  gbp: number;
+  sar: number;
+  source: string;
+  updatedAt: number;
+}
+
+let cachedMarketRates: MarketRatesSnapshot | null = null;
+
+const isReasonableSilverPrice = (price: number): boolean =>
+  Number.isFinite(price) && price >= 2 && price <= 50000;
+
+const isReasonableFxRate = (rate: number): boolean =>
+  Number.isFinite(rate) && rate >= 1 && rate <= 2000;
+
+const extractTruncgilEntryPrice = (
+  data: Record<string, unknown>,
+  candidateKeys: string[],
+  validator: (n: number) => boolean
+): number => {
+  for (const key of candidateKeys) {
+    const entry = data[key] as Record<string, unknown> | undefined;
+    if (!entry || typeof entry !== 'object') continue;
+    const rawPrice =
+      entry['Selling'] ?? entry['Satış'] ?? entry['satis'] ?? entry['Buying'] ?? entry['Alış'];
+    const parsed = parseTurkishNumber(rawPrice);
+    if (validator(parsed)) {
+      return Math.round(parsed * 100) / 100;
+    }
+  }
+  return 0;
+};
+
+const fetchLiveMarketRatesFromVettedSources = async (): Promise<Omit<MarketRatesSnapshot, 'updatedAt'> | null> => {
+  let goldGram24 = 0;
+  let silverGram = 0;
+  let usd = 0;
+  let eur = 0;
+  let gbp = 0;
+  let sar = 0;
+  let source = '';
+
+  for (const url of [
+    'https://finans.truncgil.com/v4/today.json',
+    'https://finans.truncgil.com/today.json',
+  ]) {
+    try {
+      const res = await fetchWithTimeout(url, 4500);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          const g = extractTruncgilGramGold(data);
+          if (isReasonableGoldPrice(g)) {
+            goldGram24 = Math.round(g * 100) / 100;
+            source = 'truncgil';
+          }
+          const s = extractTruncgilEntryPrice(
+            data,
+            ['GUM', 'gumus', 'Gümüş', 'gram-gumus', 'Gram Gümüş'],
+            isReasonableSilverPrice
+          );
+          if (s > 0) silverGram = s;
+          const u = extractTruncgilEntryPrice(data, ['USD', 'usd'], isReasonableFxRate);
+          if (u > 0) usd = u;
+          const e = extractTruncgilEntryPrice(data, ['EUR', 'eur'], isReasonableFxRate);
+          if (e > 0) eur = e;
+          const gb = extractTruncgilEntryPrice(data, ['GBP', 'gbp'], isReasonableFxRate);
+          if (gb > 0) gbp = gb;
+          const sa = extractTruncgilEntryPrice(data, ['SAR', 'sar'], isReasonableFxRate);
+          if (sa > 0) sar = sa;
+          if (goldGram24 > 0 && usd > 0 && eur > 0 && silverGram > 0) {
+            return { goldGram24, silverGram, usd, eur, gbp, sar, source: source || 'truncgil' };
+          }
+          break;
+        }
+      }
+    } catch {
+      // Try next source
+    }
+  }
+
+  for (const url of [
+    'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/try.json',
+    'https://latest.currency-api.pages.dev/v1/currencies/try.json',
+  ]) {
+    try {
+      const res = await fetchWithTimeout(url, 4500);
+      if (res.ok) {
+        const payload = (await res.json()) as { try?: Record<string, unknown> };
+        const rates = payload?.try;
+        if (rates && typeof rates === 'object') {
+          const inv = (code: string) => {
+            const val = Number(rates[code]);
+            return Number.isFinite(val) && val > 0 ? 1 / val : 0;
+          };
+          if (!goldGram24) {
+            const xauTry = inv('xau');
+            const gram = Math.round((xauTry / TROY_OUNCE_IN_GRAMS) * 100) / 100;
+            if (isReasonableGoldPrice(gram)) {
+              goldGram24 = gram;
+              source = source ? `${source}+spot` : 'currency_api';
+            }
+          }
+          if (!silverGram) {
+            const xagTry = inv('xag');
+            const gram = Math.round((xagTry / TROY_OUNCE_IN_GRAMS) * 100) / 100;
+            if (isReasonableSilverPrice(gram)) silverGram = gram;
+          }
+          if (!usd) {
+            const val = Math.round(inv('usd') * 100) / 100;
+            if (isReasonableFxRate(val)) usd = val;
+          }
+          if (!eur) {
+            const val = Math.round(inv('eur') * 100) / 100;
+            if (isReasonableFxRate(val)) eur = val;
+          }
+          if (!gbp) {
+            const val = Math.round(inv('gbp') * 100) / 100;
+            if (isReasonableFxRate(val)) gbp = val;
+          }
+          if (!sar) {
+            const val = Math.round(inv('sar') * 100) / 100;
+            if (isReasonableFxRate(val)) sar = val;
+          }
+          if (goldGram24 > 0) {
+            return { goldGram24, silverGram, usd, eur, gbp, sar, source: source || 'currency_api' };
+          }
+        }
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+
+  if (goldGram24 > 0) {
+    return { goldGram24, silverGram, usd, eur, gbp, sar, source: source || 'truncgil' };
+  }
+
+  return null;
+};
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -441,8 +586,8 @@ async function startServer() {
           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
           "font-src 'self' data: https://fonts.gstatic.com",
           "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://server.arcgisonline.com",
-          "media-src 'self' blob: https://cdn.islamic.network https://server8.mp3quran.net",
-          "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://api.alquran.cloud https://cdn.islamic.network https://server8.mp3quran.net https://cdn.jsdelivr.net https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://api.aladhan.com https://ezanvakti.emushaf.net https://server.arcgisonline.com https://*.tile.openstreetmap.org https://finans.truncgil.com",
+          "media-src 'self' blob: https://cdn.islamic.network https://*.mp3quran.net",
+          "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://api.alquran.cloud https://cdn.islamic.network https://*.mp3quran.net https://cdn.jsdelivr.net https://latest.currency-api.pages.dev https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://api.aladhan.com https://ezanvakti.emushaf.net https://server.arcgisonline.com https://*.tile.openstreetmap.org https://finans.truncgil.com",
           "worker-src 'self' blob:",
         ].join('; ')
       );
@@ -517,6 +662,38 @@ async function startServer() {
 
     res.status(503).json({
       error: 'Canlı altın kuru şu anda alınamıyor. Lütfen manuel fiyat girin.',
+    });
+  });
+
+  app.get('/api/market/rates', marketLimiter, async (_req, res) => {
+    const now = Date.now();
+    if (cachedMarketRates && now - cachedMarketRates.updatedAt < GOLD_CACHE_TTL_MS) {
+      res.json({ ...cachedMarketRates, cached: true });
+      return;
+    }
+
+    const live = await fetchLiveMarketRatesFromVettedSources();
+    if (live) {
+      cachedMarketRates = {
+        ...live,
+        updatedAt: now,
+      };
+      cachedGoldPrice = {
+        price: live.goldGram24,
+        source: live.source,
+        updatedAt: now,
+      };
+      res.json({ ...cachedMarketRates, cached: false });
+      return;
+    }
+
+    if (cachedMarketRates) {
+      res.json({ ...cachedMarketRates, cached: true });
+      return;
+    }
+
+    res.status(503).json({
+      error: 'Canlı piyasa kurları şu anda alınamıyor. Lütfen manuel fiyat girin.',
     });
   });
 
@@ -802,7 +979,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer } = await import('vite');
     const vite = await createServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -1,8 +1,20 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { PrayerTimeData } from '../types';
-import { NotificationService, ExactAlarmStatus } from '../services/notificationService';
-import { resyncSevenDayPrayerAlarms } from '../services/prayerAlarmService';
+import {
+  NotificationService,
+  ExactAlarmStatus,
+  NotificationVolumeLevel,
+  getNotificationVolumeLevel,
+  setNotificationVolumeLevelPref,
+} from '../services/notificationService';
+import {
+  resyncSevenDayPrayerAlarms,
+  PrayerAlarmProfilesConfig,
+  loadPrayerProfilesConfig,
+  savePrayerProfilesConfig,
+} from '../services/prayerAlarmService';
+import { loadCustomDuas, syncCustomDuaReminders } from '../services/duaReminderService';
 import { useApp } from '../contexts/AppContext';
 
 export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
@@ -33,6 +45,11 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
     return {};
   });
 
+  const [profilesConfig, setProfilesConfig] = useState<PrayerAlarmProfilesConfig>(loadPrayerProfilesConfig);
+  const [notificationVolume, setNotificationVolumeState] = useState<NotificationVolumeLevel>(() =>
+    getNotificationVolumeLevel()
+  );
+
   const [exactAlarmStatus, setExactAlarmStatus] = useState<ExactAlarmStatus>(
     isNative ? 'granted' : 'unsupported'
   );
@@ -45,42 +62,61 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
 
   useEffect(() => {
     refreshExactAlarmStatus();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshExactAlarmStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refreshExactAlarmStatus]);
+
+  useEffect(() => {
+    const handleVolChanged = (e: Event) => {
+      const detail = (e as CustomEvent<NotificationVolumeLevel>).detail;
+      if (detail === 'high' || detail === 'medium' || detail === 'low') {
+        setNotificationVolumeState(detail);
+      } else {
+        setNotificationVolumeState(getNotificationVolumeLevel());
+      }
+    };
+    window.addEventListener('notification-volume-changed', handleVolChanged);
+    return () => window.removeEventListener('notification-volume-changed', handleVolChanged);
+  }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem('prayer_alarms', JSON.stringify(alarms));
-    } catch {
-      // Storage unavailable
-    }
+    } catch {}
   }, [alarms]);
 
   useEffect(() => {
     try {
       localStorage.setItem('prayer_alarm_offsets', JSON.stringify(alarmOffsets));
-    } catch {
-      // Storage unavailable
-    }
+    } catch {}
   }, [alarmOffsets]);
 
-  // Konum, vakitler veya alarm ayarları değiştiğinde ileri 7 günü gerçek vakitlere göre sessizce yeniden kur
   useEffect(() => {
-    if (!times || !isNative) return;
+    savePrayerProfilesConfig(profilesConfig);
+  }, [profilesConfig]);
 
-    resyncSevenDayPrayerAlarms({
-      coords: location.coords,
-      diyanetDistrictId: location.diyanetDistrictId,
-      alarmsOverride: alarms,
-      offsetsOverride: alarmOffsets,
-      fallbackTodayTimes: times,
-    })
-      .then((res) => {
-        if (res.exactAlarmStatus) {
-          setExactAlarmStatus(res.exactAlarmStatus);
-        }
-      })
-      .catch(() => {});
-  }, [times, alarms, alarmOffsets, location.coords?.latitude, location.coords?.longitude, location.diyanetDistrictId, isNative]);
+  const setNotificationVolume = useCallback(async (level: NotificationVolumeLevel) => {
+    setNotificationVolumeLevelPref(level);
+    setNotificationVolumeState(level);
+    if (Capacitor.isNativePlatform()) {
+      resyncSevenDayPrayerAlarms({
+        coords: location.coords,
+        diyanetDistrictId: location.diyanetDistrictId,
+        alarmsOverride: alarms,
+        offsetsOverride: alarmOffsets,
+        profilesOverride: profilesConfig,
+        fallbackTodayTimes: times,
+      }).catch(() => {});
+      NotificationService.scheduleDailyEngagementNotifications(false).catch(() => {});
+      NotificationService.reschedulePendingHolidayNotifications().catch(() => {});
+      syncCustomDuaReminders(loadCustomDuas(), false).catch(() => {});
+    }
+  }, [location.coords, location.diyanetDistrictId, alarms, alarmOffsets, profilesConfig, times]);
 
   const toggleAlarm = async (
     prayerName: string,
@@ -110,6 +146,7 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
       diyanetDistrictId: location.diyanetDistrictId,
       alarmsOverride: nextAlarms,
       offsetsOverride: nextOffsets,
+      profilesOverride: profilesConfig,
       fallbackTodayTimes: times,
     });
 
@@ -125,6 +162,30 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
     return { success: false, error: 'Önümüzdeki 7 gün için bildirim zamanlanamadı.' };
   };
 
+  const toggleSpecialAlarm = async (
+    key: 'kerahatWarning' | 'teheccudAlarm' | 'cumaKehfAlarm' | 'ramadanAlert'
+  ): Promise<{ granted: boolean }> => {
+    const nextVal = !profilesConfig[key];
+    if (nextVal && Capacitor.isNativePlatform()) {
+      const ok = await NotificationService.requestPermissions();
+      if (!ok) return { granted: false };
+    }
+    const nextProfiles = { ...profilesConfig, [key]: nextVal };
+    setProfilesConfig(nextProfiles);
+    savePrayerProfilesConfig(nextProfiles);
+    if (Capacitor.isNativePlatform()) {
+      resyncSevenDayPrayerAlarms({
+        coords: location.coords,
+        diyanetDistrictId: location.diyanetDistrictId,
+        alarmsOverride: alarms,
+        offsetsOverride: alarmOffsets,
+        profilesOverride: nextProfiles,
+        fallbackTodayTimes: times,
+      }).catch(() => {});
+    }
+    return { granted: true };
+  };
+
   const removeAlarm = async (prayerName: string) => {
     const nextAlarms = { ...alarms, [prayerName]: false };
     setAlarms(nextAlarms);
@@ -135,6 +196,7 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
         diyanetDistrictId: location.diyanetDistrictId,
         alarmsOverride: nextAlarms,
         offsetsOverride: alarmOffsets,
+        profilesOverride: profilesConfig,
         fallbackTodayTimes: times,
       });
     }
@@ -149,8 +211,12 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
   return {
     alarms,
     alarmOffsets,
+    profilesConfig,
+    notificationVolume,
+    setNotificationVolume,
     toggleAlarm,
     removeAlarm,
+    toggleSpecialAlarm,
     isNativeAlarmsSupported: isNative,
     exactAlarmStatus,
     openExactAlarmSettings,

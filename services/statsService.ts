@@ -192,18 +192,75 @@ export const ensureTodayDailyTasks = (forceRegenerate: boolean = false): DailyTa
     return selectedTasks;
 };
 
+export const refreshRemainingDailyTasks = (): DailyTaskItem[] => {
+    if (typeof window === 'undefined') return [];
+    const current = ensureTodayDailyTasks(false);
+    const today = new Date().toDateString();
+
+    const completedTasks = current.filter((t) => t.completed);
+    const completedIds = new Set(completedTasks.map((t) => t.id));
+    const keptRoutines = current.filter((t) => t.id >= 600 && !t.completed);
+    const neededRegularCount = Math.max(0, 2 - completedTasks.filter((t) => t.id < 600).length);
+
+    const regularCandidates = TASK_POOL.filter((t) => t.id < 600 && !completedIds.has(t.id));
+    const shuffled = [...regularCandidates].sort(() => 0.5 - Math.random());
+    const replacementRegulars: DailyTaskItem[] = shuffled.slice(0, neededRegularCount).map((t) => ({
+        ...t,
+        current: 0,
+        completed: false,
+    }));
+
+    const nextTasks = [
+        ...completedTasks.filter((t) => t.id < 600),
+        ...replacementRegulars,
+        ...completedTasks.filter((t) => t.id >= 600),
+        ...keptRoutines,
+    ];
+
+    try {
+        localStorage.setItem('tasks_date', today);
+        localStorage.setItem('daily_tasks', JSON.stringify(nextTasks));
+    } catch {
+        // Storage unavailable
+    }
+
+    return nextTasks;
+};
+
 export const resetAllUserStats = () => {
     if (typeof window === 'undefined') return;
-    localStorage.removeItem('user_stats');
-    localStorage.removeItem('daily_tasks');
-    localStorage.removeItem('tasks_date');
-    localStorage.removeItem('zikir_count');
-    localStorage.removeItem('zikir_target');
-    localStorage.removeItem('kaza_counts');
+    const keysToRemove = [
+        'user_stats',
+        'daily_tasks',
+        'tasks_date',
+        'zikir_count',
+        'zikir_target',
+        'zikir_name',
+        'zikir_slots_v1',
+        'zikir_active_slot_v1',
+        'zikir_history_v1',
+        'kaza_counts',
+        'kaza_history_v1',
+        'kaza_daily_goal_v1',
+        'hatim_progress_v1',
+        'zakat_history_v1',
+        'library_read_ids_v1',
+        'quiz_wrong_ids_v1',
+    ];
+    for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+    }
 
-    const today = new Date().toDateString();
-    localStorage.removeItem(`completed_prayers_${today}`);
-    localStorage.removeItem(`daily_zikir_${getLocalDateKey()}`);
+    const dynamicKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('completed_prayers_') || k.startsWith('daily_zikir_'))) {
+            dynamicKeys.push(k);
+        }
+    }
+    for (const k of dynamicKeys) {
+        localStorage.removeItem(k);
+    }
 
     emitStatsUpdated();
 };
@@ -338,19 +395,20 @@ export const recordKazaPaid = (count: number = 1) => {
     saveUserStats(stats);
 };
 
-export const recordReadingActivity = (kind: 'quran' | 'library' | 'hadith') => {
-    if (typeof window === 'undefined') return;
+export const recordReadingActivity = (kind: 'quran' | 'library' | 'hadith', amount: number = 1) => {
+    if (typeof window === 'undefined' || amount <= 0) return;
     let stats = getUserStats();
+    const safeAmount = Math.max(1, Math.round(amount));
 
     if (kind === 'quran' || kind === 'library') {
-        stats.pagesRead = (stats.pagesRead || 0) + 1;
+        stats.pagesRead = (stats.pagesRead || 0) + safeAmount;
         stats = advanceDailyTasks(stats, (t) => {
             if (t.type !== 'read') return false;
             if (kind === 'library') return t.text?.includes('Kıssa') || t.text?.includes('Kütüphane');
             return t.text?.includes("Kur'an") || t.text?.includes('Sayfa');
-        }, 1);
+        }, safeAmount);
     } else if (kind === 'hadith') {
-        stats = advanceDailyTasks(stats, (t) => Boolean(t.text?.includes('Hadis')), 1);
+        stats = advanceDailyTasks(stats, (t) => Boolean(t.text?.includes('Hadis')), safeAmount);
     }
 
     saveUserStats(stats);
@@ -371,14 +429,24 @@ export const recordQuizResult = (correctCount: number) => {
     saveUserStats(stats);
 };
 
-export const recordPrayerCompletion = (completed: boolean): UserStats => {
+export const recordPrayerCompletion = (completed: boolean, prayerName?: string): UserStats => {
     const stats = getUserStats();
     if (typeof window === 'undefined') return stats;
 
     let nextStats = { ...stats };
     if (completed) {
         nextStats.totalPrayers = (nextStats.totalPrayers || 0) + 1;
-        nextStats = advanceDailyTasks(nextStats, (t) => t.type === 'prayer', 1);
+        nextStats = advanceDailyTasks(
+            nextStats,
+            (t) => {
+                if (t.type !== 'prayer') return false;
+                if (t.id === 203 || t.text?.toLowerCase().includes('sabah')) {
+                    return prayerName === 'İmsak' || prayerName === 'Sabah';
+                }
+                return true;
+            },
+            1
+        );
     } else {
         nextStats.totalPrayers = Math.max(0, (nextStats.totalPrayers || 0) - 1);
     }

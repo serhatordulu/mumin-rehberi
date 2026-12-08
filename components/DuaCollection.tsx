@@ -1,15 +1,18 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     ChevronLeft, Coins, Heart, CloudRain, Shield, RefreshCcw, Brain, User,
     Navigation, Star, ChevronRight, Share2, Copy, Check, Grid, Sun,
-    Bell, BellOff, Plus, Trash2, PenLine, Clock, X, AlertTriangle, AppIcon, Search
+    Bell, BellOff, Plus, Trash2, PenLine, Clock, X, AlertTriangle, AppIcon, Search,
+    Volume2, VolumeX, ImageIcon, Type
 } from './Icons';
-import { Share } from '@capacitor/share';
 import { useApp } from '../contexts/AppContext';
 import { notifyAdTransitionOpportunity } from '../services/adService';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { normalizeTurkishSearch } from '../data/turkey_data';
+import { AppTab } from '../types';
+import { copyTextToClipboard } from '../utils/appHelpers';
+import { openShareSheet } from '../services/shareService';
 import {
     CustomDuaItem,
     TURKISH_WEEKDAYS,
@@ -18,6 +21,20 @@ import {
     saveCustomDuas,
     syncCustomDuaReminders,
 } from '../services/duaReminderService';
+
+const DUA_FAVORITES_KEY = 'dua_favorites_v1';
+const loadFavoriteDuaIds = (): string[] => {
+    try {
+        const raw = localStorage.getItem(DUA_FAVORITES_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+        }
+    } catch {
+        // ignore
+    }
+    return [];
+};
 
 interface DuaItem {
     id: string;
@@ -209,14 +226,21 @@ const DUA_LIBRARY: DuaCategory[] = [
 ];
 
 export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
-    const { vibrationEnabled, registerBackHandler } = useApp();
+    const { vibrationEnabled, registerBackHandler, setActiveTab } = useApp();
 
     const [selectedCategory, setSelectedCategory] = useState<DuaCategory | null>(null);
     const [selectedDua, setSelectedDua] = useState<DuaItem | null>(null);
     const [showCustomView, setShowCustomView] = useState(false);
+    const [showFavoritesView, setShowFavoritesView] = useState(false);
     const [selectedCustomDua, setSelectedCustomDua] = useState<CustomDuaItem | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [copied, setCopied] = useState(false);
+
+    // Favorites, display mode, font scale & TTS
+    const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavoriteDuaIds());
+    const [displayMode, setDisplayMode] = useState<'all' | 'arabic' | 'meal'>('all');
+    const [fontScale, setFontScale] = useState<number>(16);
+    const [isSpeaking, setIsSpeaking] = useState(false);
 
     // Custom Duas & Reminder State
     const [customDuas, setCustomDuas] = useState<CustomDuaItem[]>(() => loadCustomDuas());
@@ -232,6 +256,46 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     const [isSaving, setIsSaving] = useState(false);
     const [reminderNotice, setReminderNotice] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
     const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+    const copiedTimerRef = useRef<number | null>(null);
+    const speechPollRef = useRef<number | null>(null);
+
+    const stopSpeechPolling = () => {
+        if (speechPollRef.current !== null) {
+            window.clearInterval(speechPollRef.current);
+            speechPollRef.current = null;
+        }
+    };
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(DUA_FAVORITES_KEY, JSON.stringify(favoriteIds));
+        } catch {
+            // ignore
+        }
+    }, [favoriteIds]);
+
+    useEffect(() => {
+        return () => {
+            stopSpeechPolling();
+            if (copiedTimerRef.current !== null) {
+                window.clearTimeout(copiedTimerRef.current);
+                copiedTimerRef.current = null;
+            }
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!selectedDua) {
+            stopSpeechPolling();
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+                setIsSpeaking(false);
+            }
+        }
+    }, [selectedDua]);
 
     useEffect(() => {
         if (!reminderNotice) return;
@@ -261,6 +325,14 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             }
             if (selectedDua) {
                 setSelectedDua(null);
+                if (showFavoritesView) {
+                    setSelectedCategory(null);
+                }
+                notifyAdTransitionOpportunity();
+                return true;
+            }
+            if (showFavoritesView) {
+                setShowFavoritesView(false);
                 notifyAdTransitionOpportunity();
                 return true;
             }
@@ -271,14 +343,83 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             }
             return false;
         });
-    }, [registerBackHandler, deleteConfirmId, showEditorModal, selectedCustomDua, showCustomView, selectedDua, selectedCategory]);
+    }, [registerBackHandler, deleteConfirmId, showEditorModal, selectedCustomDua, showCustomView, showFavoritesView, selectedDua, selectedCategory]);
 
     const activeReminderCount = customDuas.filter(
         (d) => d.reminder?.enabled && d.reminder.days?.length > 0
     ).length;
 
+    const favoriteDuas = useMemo(() => {
+        const items: { cat: DuaCategory; dua: DuaItem }[] = [];
+        for (const cat of DUA_LIBRARY) {
+            for (const dua of cat.duas) {
+                if (favoriteIds.includes(dua.id)) {
+                    items.push({ cat, dua });
+                }
+            }
+        }
+        return items;
+    }, [favoriteIds]);
+
+    const toggleFavoriteDua = (id: string, e?: React.MouseEvent) => {
+        e?.stopPropagation();
+        setFavoriteIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev]));
+        if (vibrationEnabled && navigator.vibrate) navigator.vibrate(15);
+    };
+
+    const handleSpeakDua = (dua: DuaItem) => {
+        if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+            setReminderNotice({ type: 'warning', text: 'Bu cihazda sesli okuma desteği bulunmuyor.' });
+            return;
+        }
+        stopSpeechPolling();
+        if (isSpeaking) {
+            window.speechSynthesis.cancel();
+            setIsSpeaking(false);
+            return;
+        }
+        window.speechSynthesis.cancel();
+        const utt = new SpeechSynthesisUtterance(`${dua.title}. ${dua.turkish}. Anlamı: ${dua.meaning}`);
+        utt.lang = 'tr-TR';
+        utt.rate = 0.92;
+        utt.onend = () => {
+            stopSpeechPolling();
+            setIsSpeaking(false);
+        };
+        utt.onerror = () => {
+            stopSpeechPolling();
+            setIsSpeaking(false);
+        };
+        setIsSpeaking(true);
+        window.speechSynthesis.speak(utt);
+        speechPollRef.current = window.setInterval(() => {
+            if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+                stopSpeechPolling();
+                setIsSpeaking(false);
+            }
+        }, 700);
+    };
+
+    const handleDesignCard = (title: string, message: string, arabic?: string) => {
+        try {
+            localStorage.setItem(
+                'greeting_card_draft_v1',
+                JSON.stringify({
+                    title,
+                    message,
+                    arabic,
+                    theme: 'ayet',
+                })
+            );
+        } catch {
+            // ignore
+        }
+        setActiveTab(AppTab.GREETING_CARDS);
+    };
+
     const handleCategorySelect = (cat: DuaCategory) => {
         setShowCustomView(false);
+        setShowFavoritesView(false);
         setSelectedCustomDua(null);
         setSelectedCategory(cat);
         setSelectedDua(null);
@@ -297,6 +438,12 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             notifyAdTransitionOpportunity();
         } else if (selectedDua) {
             setSelectedDua(null);
+            if (showFavoritesView) {
+                setSelectedCategory(null);
+            }
+            notifyAdTransitionOpportunity();
+        } else if (showFavoritesView) {
+            setShowFavoritesView(false);
             notifyAdTransitionOpportunity();
         } else if (selectedCategory) {
             setSelectedCategory(null);
@@ -473,27 +620,42 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         });
     };
 
+    const showCopiedTemporarily = () => {
+        setCopied(true);
+        if (copiedTimerRef.current !== null) {
+            window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    };
+
     const handleCopyText = async (title: string, body: string, sourceOrNote?: string) => {
         const text = sourceOrNote
             ? `${title}\n\n"${body}"\n\n— ${sourceOrNote}`
             : `${title}\n\n"${body}"`;
-        try {
-            await navigator.clipboard.writeText(text);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
-        } catch {
-            // Clipboard unavailable
+        const ok = await copyTextToClipboard(text);
+        if (ok) {
+            showCopiedTemporarily();
         }
     };
 
-    const handleShareText = async (title: string, body: string, sourceOrNote?: string) => {
-        const text = sourceOrNote
-            ? `${title}\n\n"${body}"\n\n— ${sourceOrNote}\n\nMümin Rehberi`
-            : `${title}\n\n"${body}"\n\nMümin Rehberi`;
-        try {
-            await Share.share({ title, text, dialogTitle: 'Paylaş' });
-        } catch {
-            await handleCopyText(title, body, sourceOrNote);
+    const handleShareText = async (title: string, body: string, sourceOrNote?: string, arabic?: string) => {
+        const text = [
+            title,
+            arabic ? arabic : null,
+            `"${body}"`,
+            sourceOrNote ? `— ${sourceOrNote}` : null,
+            'Mümin Rehberi',
+        ]
+            .filter(Boolean)
+            .join('\n\n');
+        const status = await openShareSheet({
+            title,
+            text,
+            arabic,
+            subtitle: sourceOrNote || 'Dua Hazinesi',
+        });
+        if (status === 'copied') {
+            showCopiedTemporarily();
         }
     };
 
@@ -510,17 +672,21 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             ? 'Dua Hatırlatıcı'
             : selectedDua
                 ? selectedDua.title
-                : selectedCategory
-                    ? selectedCategory.title
-                    : 'Dua Hazinesi';
+                : showFavoritesView
+                    ? 'Favori Dualarım'
+                    : selectedCategory
+                        ? selectedCategory.title
+                        : 'Dua Hazinesi';
 
     const headerSubtitle = selectedCustomDua
         ? null
         : showCustomView
             ? `${customDuas.length} Kişisel Dua · ${activeReminderCount} Aktif Hatırlatıcı`
-            : selectedCategory && !selectedDua
-                ? `${selectedCategory.duas.length} Dua`
-                : null;
+            : showFavoritesView && !selectedDua
+                ? `${favoriteDuas.length} Kayıtlı Dua`
+                : selectedCategory && !selectedDua
+                    ? `${selectedCategory.duas.length} Dua`
+                    : null;
 
     return (
         <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950 no-scrollbar">
@@ -550,6 +716,7 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                         onClick={() => {
                             setSelectedDua(null);
                             setSelectedCategory(null);
+                            setShowFavoritesView(false);
                         }}
                         aria-label="Tüm kategorilere dön"
                         className="min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all shrink-0"
@@ -663,6 +830,15 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                                 <span>{copied ? 'Kopyalandı' : 'Kopyala'}</span>
                             </button>
                         </div>
+
+                        <button
+                            type="button"
+                            onClick={() => handleDesignCard(selectedCustomDua.title, selectedCustomDua.text)}
+                            className="w-full min-h-[44px] py-2.5 px-4 rounded-[8px] bg-warm-200/75 dark:bg-slate-800/80 text-emerald-800 dark:text-emerald-300 font-semibold text-xs flex items-center justify-center gap-2 border border-emerald-600/25 active:scale-[0.99] transition-all"
+                        >
+                            <ImageIcon size={15} />
+                            <span>Kart Olarak Tasarla</span>
+                        </button>
                     </div>
                 ) : showCustomView ? (
                     <div className="space-y-4">
@@ -738,84 +914,263 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                     </div>
                 ) : selectedDua ? (
                     <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[12px] border border-limestone-200/10 arch-soft-shadow p-6 space-y-5 animate-fade-in">
-                        <div>
-                            <h3 className="font-display text-xl font-medium text-slate-900 dark:text-slate-50 leading-snug">
-                                {selectedDua.title}
-                            </h3>
-                            {selectedDua.source && (
-                                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mt-1">
-                                    {selectedDua.source}
-                                </p>
-                            )}
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                                <h3 className="font-display text-xl font-medium text-slate-900 dark:text-slate-50 leading-snug">
+                                    {selectedDua.title}
+                                </h3>
+                                {selectedDua.source && (
+                                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mt-1">
+                                        {selectedDua.source}
+                                    </p>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => toggleFavoriteDua(selectedDua.id)}
+                                aria-label="Favorilere ekle"
+                                className={`min-w-[44px] min-h-[44px] rounded-[9px] flex items-center justify-center border shrink-0 transition-colors ${
+                                    favoriteIds.includes(selectedDua.id)
+                                        ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-900/40 text-rose-600 dark:text-rose-400'
+                                        : 'bg-warm-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600'
+                                }`}
+                            >
+                                <Heart size={18} fill={favoriteIds.includes(selectedDua.id) ? 'currentColor' : 'none'} />
+                            </button>
                         </div>
 
-                        {selectedDua.arabic && (
+                        {/* Focus Display Mode + Font Stepper */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                            <div className="bg-warm-100 dark:bg-slate-800 p-1 rounded-[8px] flex gap-1">
+                                {[
+                                    { id: 'all', label: 'Tümü' },
+                                    { id: 'arabic', label: 'Arapça' },
+                                    { id: 'meal', label: 'Okunuş & Meal' },
+                                ].map((mode) => (
+                                    <button
+                                        key={mode.id}
+                                        type="button"
+                                        onClick={() => setDisplayMode(mode.id as 'all' | 'arabic' | 'meal')}
+                                        className={`px-2.5 py-1 rounded-[6px] text-[11px] font-semibold transition-colors ${
+                                            displayMode === mode.id
+                                                ? 'bg-warm-50 dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                                                : 'text-slate-500 dark:text-slate-400'
+                                        }`}
+                                    >
+                                        {mode.label}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                                <Type size={13} className="text-slate-400 mr-0.5" />
+                                <button
+                                    type="button"
+                                    onClick={() => setFontScale((s) => Math.max(13, s - 1))}
+                                    className="w-8 h-8 rounded-[6px] bg-warm-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                                >
+                                    -
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setFontScale((s) => Math.min(24, s + 1))}
+                                    className="w-8 h-8 rounded-[6px] bg-warm-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                                >
+                                    +
+                                </button>
+                            </div>
+                        </div>
+
+                        {selectedDua.arabic && displayMode !== 'meal' && (
                             <p
-                                className="text-right font-arabic text-2xl leading-[2.1] text-slate-900 dark:text-slate-50 border-y border-slate-200/70 dark:border-slate-800 py-4"
+                                className="text-right font-arabic leading-[2.1] text-slate-900 dark:text-slate-50 border-y border-slate-200/70 dark:border-slate-800 py-4"
                                 dir="rtl"
+                                style={{ fontSize: `${Math.round(fontScale * 1.5)}px` }}
                             >
                                 {selectedDua.arabic}
                             </p>
                         )}
 
-                        <p className="text-slate-900 dark:text-slate-100 text-base italic leading-relaxed">
-                            &ldquo;{selectedDua.turkish}&rdquo;
-                        </p>
+                        {displayMode !== 'arabic' && (
+                            <>
+                                <p
+                                    className="text-slate-900 dark:text-slate-100 italic leading-relaxed"
+                                    style={{ fontSize: `${fontScale}px` }}
+                                >
+                                    &ldquo;{selectedDua.turkish}&rdquo;
+                                </p>
 
-                        <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed">
-                            {selectedDua.meaning}
-                        </p>
+                                <p
+                                    className="text-slate-600 dark:text-slate-400 leading-relaxed"
+                                    style={{ fontSize: `${Math.max(13, fontScale - 2)}px` }}
+                                >
+                                    {selectedDua.meaning}
+                                </p>
+                            </>
+                        )}
 
-                        <div className="grid grid-cols-2 gap-3 pt-2">
+                        <div className="grid grid-cols-3 gap-2 pt-2">
                             <button
-                                onClick={() => handleShareText(selectedDua.title, selectedDua.turkish, selectedDua.source)}
-                                className="min-h-[44px] py-2.5 px-4 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 border border-slate-200/80 dark:border-slate-700 active:scale-95 transition-transform"
+                                type="button"
+                                onClick={() => handleSpeakDua(selectedDua)}
+                                className={`min-h-[44px] py-2.5 px-2.5 rounded-[8px] font-semibold text-xs flex items-center justify-center gap-1.5 border transition-colors ${
+                                    isSpeaking
+                                        ? 'bg-emerald-50 dark:bg-emerald-900/30 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-warm-100 dark:bg-slate-800 border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                                }`}
                             >
-                                <Share2 size={17} />
+                                {isSpeaking ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                                <span>{isSpeaking ? 'Dur' : 'Dinle'}</span>
+                            </button>
+                            <button
+                                onClick={() =>
+                                    handleShareText(
+                                        selectedDua.title,
+                                        selectedDua.meaning ? `${selectedDua.turkish}\n\n${selectedDua.meaning}` : selectedDua.turkish,
+                                        selectedDua.source,
+                                        selectedDua.arabic
+                                    )
+                                }
+                                className="min-h-[44px] py-2.5 px-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 border border-slate-200/80 dark:border-slate-700 active:scale-95 transition-transform"
+                            >
+                                <Share2 size={16} />
                                 <span>Paylaş</span>
                             </button>
                             <button
                                 onClick={() => handleCopyText(selectedDua.title, selectedDua.turkish, selectedDua.source)}
-                                className="min-h-[44px] py-2.5 px-4 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"
+                                className="min-h-[44px] py-2.5 px-2.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
                             >
-                                {copied ? <Check size={17} /> : <Copy size={17} />}
-                                <span>{copied ? 'Kopyalandı' : 'Kopyala'}</span>
+                                {copied ? <Check size={16} /> : <Copy size={16} />}
+                                <span>{copied ? 'Tamam' : 'Kopyala'}</span>
                             </button>
                         </div>
 
-                        <button
-                            onClick={() =>
-                                openAddSheet({
-                                    title: selectedDua.title,
-                                    text: `${selectedDua.turkish}\n\n${selectedDua.meaning}`,
-                                    note: selectedDua.source,
-                                })
-                            }
-                            className="w-full min-h-[44px] py-2.5 px-4 rounded-[8px] bg-warm-200/75 dark:bg-slate-800/80 text-emerald-800 dark:text-emerald-300 font-semibold text-xs flex items-center justify-center gap-2 border border-emerald-600/25 active:scale-[0.99] transition-all"
-                        >
-                            <Bell size={15} />
-                            <span>Bu Duayı Hatırlatıcıya Ekle</span>
-                        </button>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    openAddSheet({
+                                        title: selectedDua.title,
+                                        text: `${selectedDua.turkish}\n\n${selectedDua.meaning}`,
+                                        note: selectedDua.source,
+                                    })
+                                }
+                                className="min-h-[44px] py-2.5 px-3 rounded-[8px] bg-warm-200/75 dark:bg-slate-800/80 text-emerald-800 dark:text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 border border-emerald-600/25 active:scale-[0.99] transition-all"
+                            >
+                                <Bell size={15} />
+                                <span>Hatırlatıcıya Ekle</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    handleDesignCard(
+                                        selectedDua.title,
+                                        `${selectedDua.meaning}\n(${selectedDua.source})`,
+                                        selectedDua.arabic
+                                    )
+                                }
+                                className="min-h-[44px] py-2.5 px-3 rounded-[8px] bg-gold-500/15 dark:bg-gold-400/15 text-gold-700 dark:text-gold-300 font-semibold text-xs flex items-center justify-center gap-1.5 border border-gold-500/30 active:scale-[0.99] transition-all"
+                            >
+                                <ImageIcon size={15} />
+                                <span>Kart Olarak Tasarla</span>
+                            </button>
+                        </div>
                     </div>
+                ) : showFavoritesView ? (
+                    favoriteDuas.length === 0 ? (
+                        <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[12px] border border-limestone-200/10 arch-soft-shadow p-6 text-center space-y-3">
+                            <div className="w-12 h-12 rounded-[10px] bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
+                                <Heart size={22} />
+                            </div>
+                            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50">
+                                Henüz Favori Dua Yok
+                            </h3>
+                            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-xs mx-auto">
+                                Sık okuduğunuz duaların kalp simgesine dokunarak favorilerinizde toplayabilirsiniz.
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] border border-limestone-200/10 arch-soft-shadow divide-y divide-slate-200/60 dark:divide-slate-800 overflow-hidden">
+                            {favoriteDuas.map(({ cat, dua }) => (
+                                <div
+                                    key={dua.id}
+                                    onClick={() => {
+                                        setSelectedCategory(cat);
+                                        setSelectedDua(dua);
+                                    }}
+                                    role="button"
+                                    tabIndex={0}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            setSelectedCategory(cat);
+                                            setSelectedDua(dua);
+                                        }
+                                    }}
+                                    className="w-full min-h-[60px] text-left px-4 py-3.5 flex justify-between items-center gap-3 hover:bg-warm-100/60 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 block">
+                                            {cat.title}
+                                        </span>
+                                        <h4 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">
+                                            {dua.title}
+                                        </h4>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
+                                            {dua.meaning}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={(e) => toggleFavoriteDua(dua.id, e)}
+                                        aria-label="Favorilerden çıkar"
+                                        className="min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center text-rose-600"
+                                    >
+                                        <Heart size={16} fill="currentColor" />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )
                 ) : selectedCategory ? (
                     <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] border border-limestone-200/10 arch-soft-shadow divide-y divide-slate-200/60 dark:divide-slate-800 overflow-hidden">
-                        {selectedCategory.duas.map((dua) => (
-                            <button
-                                key={dua.id}
-                                onClick={() => handleDuaSelect(dua)}
-                                className="w-full min-h-[60px] text-left px-4 py-3.5 flex justify-between items-center gap-3 hover:bg-warm-100/60 dark:hover:bg-slate-800/40 active:bg-warm-100 dark:active:bg-slate-800 transition-colors"
-                            >
-                                <div className="min-w-0">
-                                    <h4 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">
-                                        {dua.title}
-                                    </h4>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
-                                        {dua.meaning}
-                                    </p>
+                        {selectedCategory.duas.map((dua) => {
+                            const isFav = favoriteIds.includes(dua.id);
+                            return (
+                                <div
+                                    key={dua.id}
+                                    onClick={() => handleDuaSelect(dua)}
+                                    role="button"
+                                    tabIndex={0}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') handleDuaSelect(dua);
+                                    }}
+                                    className="w-full min-h-[60px] text-left px-4 py-3.5 flex justify-between items-center gap-3 hover:bg-warm-100/60 dark:hover:bg-slate-800/40 active:bg-warm-100 dark:active:bg-slate-800 transition-colors cursor-pointer"
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <h4 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">
+                                            {dua.title}
+                                        </h4>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
+                                            {dua.meaning}
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={(e) => toggleFavoriteDua(dua.id, e)}
+                                            aria-label="Favori"
+                                            className={`min-w-[38px] min-h-[38px] rounded-[8px] flex items-center justify-center ${
+                                                isFav ? 'text-rose-600' : 'text-slate-300 dark:text-slate-600 hover:text-rose-500'
+                                            }`}
+                                        >
+                                            <Heart size={16} fill={isFav ? 'currentColor' : 'none'} />
+                                        </button>
+                                        <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                                    </div>
                                 </div>
-                                <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                            </button>
-                        ))}
+                            );
+                        })}
                     </div>
                 ) : (
                     <div className="space-y-4">
@@ -916,34 +1271,57 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                             );
                         })() : (
                             <>
-                                {/* Featured Personal Dua Reminders Entry */}
-                                <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 p-4 rounded-[12px] border border-emerald-600/25 dark:border-emerald-500/25 arch-soft-shadow flex items-center justify-between gap-3">
-                                    <button
-                                        onClick={() => setShowCustomView(true)}
-                                        className="flex items-center gap-3.5 min-w-0 flex-1 text-left"
-                                    >
-                                        <div className="w-11 h-11 rounded-[9px] bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                                            <Bell size={20} />
-                                        </div>
-                                        <div className="min-w-0">
-                                            <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-50 leading-tight truncate">
-                                                Kişisel Dua Hatırlatıcı
-                                            </h3>
-                                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
-                                                {customDuas.length > 0
-                                                    ? `${customDuas.length} Dua · ${activeReminderCount} Aktif Bildirim`
-                                                    : 'Cuma ve seçtiğiniz günler için kendi duanızı ekleyin'}
-                                            </p>
-                                        </div>
-                                    </button>
+                                {/* Featured Personal Dua Reminders + Favorites */}
+                                <div className="space-y-2.5">
+                                    <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 p-4 rounded-[12px] border border-emerald-600/25 dark:border-emerald-500/25 arch-soft-shadow flex items-center justify-between gap-3">
+                                        <button
+                                            onClick={() => setShowCustomView(true)}
+                                            className="flex items-center gap-3.5 min-w-0 flex-1 text-left"
+                                        >
+                                            <div className="w-11 h-11 rounded-[9px] bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                                <Bell size={20} />
+                                            </div>
+                                            <div className="min-w-0">
+                                                <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-50 leading-tight truncate">
+                                                    Kişisel Dua Hatırlatıcı
+                                                </h3>
+                                                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
+                                                    {customDuas.length > 0
+                                                        ? `${customDuas.length} Dua · ${activeReminderCount} Aktif Bildirim`
+                                                        : 'Cuma ve seçtiğiniz günler için kendi duanızı ekleyin'}
+                                                </p>
+                                            </div>
+                                        </button>
+
+                                        <button
+                                            onClick={() => openAddSheet()}
+                                            aria-label="Dua ekle"
+                                            className="min-h-[44px] px-3 rounded-[8px] bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+                                        >
+                                            <Plus size={15} />
+                                            <span>Dua Ekle</span>
+                                        </button>
+                                    </div>
 
                                     <button
-                                        onClick={() => openAddSheet()}
-                                        aria-label="Dua ekle"
-                                        className="min-h-[44px] px-3 rounded-[8px] bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+                                        type="button"
+                                        onClick={() => setShowFavoritesView(true)}
+                                        className="w-full limestone-surface bg-warm-50/95 dark:bg-slate-900/95 p-3.5 rounded-[11px] border border-limestone-200/10 arch-soft-shadow flex items-center justify-between gap-3 active:scale-[0.99] transition-transform"
                                     >
-                                        <Plus size={15} />
-                                        <span>Dua Ekle</span>
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className="w-9 h-9 rounded-[8px] bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                                                <Heart size={18} fill={favoriteDuas.length > 0 ? 'currentColor' : 'none'} />
+                                            </div>
+                                            <div className="text-left min-w-0">
+                                                <span className="font-display text-sm font-medium text-slate-900 dark:text-slate-50 block truncate">
+                                                    Favori Dualarım
+                                                </span>
+                                                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                                                    {favoriteDuas.length} kayıtlı dua
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <ChevronRight size={18} className="text-slate-400 shrink-0" />
                                     </button>
                                 </div>
 

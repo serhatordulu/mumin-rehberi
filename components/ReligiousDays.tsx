@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { Calendar, Bell, BellOff, Check, X, Clock, ChevronLeft, Share2, ChevronRight } from './Icons';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Calendar, Bell, BellOff, Check, X, Clock, ChevronLeft, Share2, ChevronRight, Plus, Trash2, RefreshCcw } from './Icons';
 import { NotificationService } from '../services/notificationService';
+import { getLocalDateKey } from '../services/hatimService';
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
 import { AppTab } from '../types';
@@ -10,10 +11,27 @@ interface ReligiousDaysProps {
 }
 
 interface Holiday {
+  id?: string;
   name: string;
   date: string; // YYYY-MM-DD
   desc: string;
+  isCustom?: boolean;
 }
+
+const HIJRI_MONTHS_TR = [
+  'Muharrem',
+  'Safer',
+  'Rebiülevvel',
+  'Rebiülahir',
+  'Cemaziyelevvel',
+  'Cemaziyelahir',
+  'Recep',
+  'Şaban',
+  'Ramazan',
+  'Şevval',
+  'Zilkade',
+  'Zilhicce',
+];
 
 // Diyanet İşleri Başkanlığı 2026 Resmi Dini Günler Takvimi
 const STATIC_HOLIDAYS_2026: Holiday[] = [
@@ -60,10 +78,85 @@ const STATIC_HOLIDAYS_2027: Holiday[] = [
   { name: 'Miraç Kandili (1449)', date: '2027-12-24', desc: '26 Recep 1449 · Cuma' },
 ];
 
-const HOLIDAYS_BY_YEAR: Record<2026 | 2027, Holiday[]> = {
-  2026: STATIC_HOLIDAYS_2026,
-  2027: STATIC_HOLIDAYS_2027,
+const getHijriParts = (date: Date): { day: number; month: number; year: number } | null => {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', {
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric',
+    });
+    const parts = fmt.formatToParts(date);
+    const d = Number(parts.find((p) => p.type === 'day')?.value);
+    const m = Number(parts.find((p) => p.type === 'month')?.value);
+    const yStr = parts.find((p) => p.type === 'year')?.value || '';
+    const y = Number(yStr.replace(/[^0-9]/g, ''));
+    if (d && m && y) return { day: d, month: m, year: y };
+  } catch {}
+  return null;
 };
+
+// Algorithmic multi-year holiday builder for 2028+ years using Umm al-Qura Hijri conversion
+const generateHolidaysForYear = (year: number): Holiday[] => {
+  if (year === 2026) return STATIC_HOLIDAYS_2026;
+  if (year === 2027) return STATIC_HOLIDAYS_2027;
+
+  const rules: { name: string; hMonth: number; hDay: number }[] = [
+    { name: 'Hicri Yılbaşı', hMonth: 1, hDay: 1 },
+    { name: 'Aşure Günü', hMonth: 1, hDay: 10 },
+    { name: 'Mevlid Kandili', hMonth: 3, hDay: 12 },
+    { name: 'Üç Ayların Başlangıcı', hMonth: 7, hDay: 1 },
+    { name: 'Miraç Kandili', hMonth: 7, hDay: 26 },
+    { name: 'Berat Kandili', hMonth: 8, hDay: 14 },
+    { name: 'Ramazan Başlangıcı', hMonth: 9, hDay: 1 },
+    { name: 'Kadir Gecesi', hMonth: 9, hDay: 27 },
+    { name: 'Ramazan Bayramı Arefesi', hMonth: 9, hDay: 29 },
+    { name: 'Ramazan Bayramı (1. Gün)', hMonth: 10, hDay: 1 },
+    { name: 'Ramazan Bayramı (2. Gün)', hMonth: 10, hDay: 2 },
+    { name: 'Ramazan Bayramı (3. Gün)', hMonth: 10, hDay: 3 },
+    { name: 'Kurban Bayramı Arefesi', hMonth: 12, hDay: 9 },
+    { name: 'Kurban Bayramı (1. Gün)', hMonth: 12, hDay: 10 },
+    { name: 'Kurban Bayramı (2. Gün)', hMonth: 12, hDay: 11 },
+    { name: 'Kurban Bayramı (3. Gün)', hMonth: 12, hDay: 12 },
+    { name: 'Kurban Bayramı (4. Gün)', hMonth: 12, hDay: 13 },
+  ];
+
+  const found: Holiday[] = [];
+  const start = new Date(year, 0, 1);
+  const end = new Date(year, 11, 31);
+
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const h = getHijriParts(d);
+    if (!h) continue;
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const iso = `${yyyy}-${mm}-${dd}`;
+    const weekday = d.toLocaleDateString('tr-TR', { weekday: 'long' });
+
+    for (const rule of rules) {
+      if (h.month === rule.hMonth && h.day === rule.hDay) {
+        found.push({
+          name: rule.name,
+          date: iso,
+          desc: `${h.day} ${HIJRI_MONTHS_TR[h.month - 1]} ${h.year} · ${weekday}`,
+        });
+      }
+    }
+
+    // First Thursday night in Recep -> Regaib Kandili (first Thursday of Recep)
+    if (h.month === 7 && d.getDay() === 4 && h.day <= 7) {
+      found.push({
+        name: 'Regaib Kandili',
+        date: iso,
+        desc: `${h.day} ${HIJRI_MONTHS_TR[h.month - 1]} ${h.year} · Perşembe`,
+      });
+    }
+  }
+
+  return found.sort((a, b) => a.date.localeCompare(b.date));
+};
+
+const CUSTOM_HOLIDAYS_KEY = 'custom_holidays_v1';
 
 const REMINDER_OPTIONS = [
   { label: 'Gününde (Sabah)', daysBefore: 0 },
@@ -78,6 +171,16 @@ const parseLocalDate = (dateStr: string): Date => {
 };
 
 const getReminderKey = (holiday: Holiday) => `${holiday.date}_${holiday.name}`;
+
+const computeHolidayNotifId = (date: string, name: string, daysBefore: number): number => {
+  const hashSeed = `${date}_${name}`;
+  let fnv = 2166136261;
+  for (let i = 0; i < hashSeed.length; i++) {
+    fnv ^= hashSeed.charCodeAt(i);
+    fnv = Math.imul(fnv, 16777619);
+  }
+  return 10000000 + (Math.abs(fnv | 0) % 9000000) * 10 + (daysBefore % 10);
+};
 
 const computeDaysLeftLabel = (dateStr: string): string => {
   const istanbulDateStr = new Intl.DateTimeFormat('en-CA', {
@@ -99,31 +202,49 @@ const computeDaysLeftLabel = (dateStr: string): string => {
   return `${diffDays} Gün Kaldı`;
 };
 
-const getDefaultSelectedYear = (): 2026 | 2027 => {
-  const hasUpcoming2026 = STATIC_HOLIDAYS_2026.some((h) => computeDaysLeftLabel(h.date) !== 'Geçti');
-  if (hasUpcoming2026) return 2026;
-  return 2027;
-};
+const SELECTABLE_YEARS = [2026, 2027, 2028, 2029, 2030];
 
 export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
   const { registerBackHandler, setActiveTab } = useApp();
-  const [selectedYear, setSelectedYear] = useState<2026 | 2027>(getDefaultSelectedYear);
+  const currentYear = new Date().getFullYear();
+  const [selectedYear, setSelectedYear] = useState<number>(() =>
+    SELECTABLE_YEARS.includes(currentYear) ? currentYear : 2026
+  );
 
   const [reminders, setReminders] = useState<Record<string, number[]>>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('holiday_reminders_v2');
-        return saved ? JSON.parse(saved) : {};
-      } catch {
-        return {};
-      }
+    try {
+      const saved = localStorage.getItem('holiday_reminders_v2');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
     }
-    return {};
+  });
+
+  const [customHolidays, setCustomHolidays] = useState<Holiday[]>(() => {
+    try {
+      const saved = localStorage.getItem(CUSTOM_HOLIDAYS_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
 
   const [activeHoliday, setActiveHoliday] = useState<Holiday | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPermissionModal, setShowPermissionModal] = useState(false);
+  const [showConverterSheet, setShowConverterSheet] = useState(false);
+  const [showAddCustomModal, setShowAddCustomModal] = useState(false);
+
+  const [customTitle, setCustomTitle] = useState('');
+  const [customDate, setCustomDate] = useState(() => getLocalDateKey());
+
+  // Converter state
+  const [convGregorian, setConvGregorian] = useState(() => getLocalDateKey());
+  const [convHijriDay, setConvHijriDay] = useState(1);
+  const [convHijriMonth, setConvHijriMonth] = useState(9);
+  const [convHijriYear, setConvHijriYear] = useState(1448);
+  const [convHijriYearDraft, setConvHijriYearDraft] = useState('1448');
+
   const [modalMessage, setModalMessage] = useState({ title: '', message: '' });
 
   useEffect(() => {
@@ -132,21 +253,54 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
         setShowPermissionModal(false);
         return true;
       }
+      if (showAddCustomModal) {
+        setShowAddCustomModal(false);
+        return true;
+      }
+      if (showConverterSheet) {
+        setShowConverterSheet(false);
+        return true;
+      }
       if (showSettingsModal) {
         setShowSettingsModal(false);
         return true;
       }
       return false;
     });
-  }, [registerBackHandler, showPermissionModal, showSettingsModal]);
+  }, [registerBackHandler, showPermissionModal, showSettingsModal, showConverterSheet, showAddCustomModal]);
 
   useEffect(() => {
     try {
       localStorage.setItem('holiday_reminders_v2', JSON.stringify(reminders));
-    } catch {
-      // Storage unavailable
-    }
+    } catch {}
   }, [reminders]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_HOLIDAYS_KEY, JSON.stringify(customHolidays));
+    } catch {}
+  }, [customHolidays]);
+
+  const convertedHijriResult = useMemo(() => {
+    const d = parseLocalDate(convGregorian);
+    if (isNaN(d.getTime())) return 'Geçersiz tarih';
+    const h = getHijriParts(d);
+    if (!h) return 'Hesaplanamadı';
+    return `${h.day} ${HIJRI_MONTHS_TR[h.month - 1]} ${h.year} (${d.toLocaleDateString('tr-TR', { weekday: 'long' })})`;
+  }, [convGregorian]);
+
+  const convertedGregorianResult = useMemo(() => {
+    const approxYear = Math.round((convHijriYear * 354.367) / 365.2422 + 621.5);
+    const start = new Date(approxYear - 1, 0, 1);
+    const end = new Date(approxYear + 2, 11, 31);
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      const h = getHijriParts(d);
+      if (h && h.year === convHijriYear && h.month === convHijriMonth && h.day === convHijriDay) {
+        return d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+      }
+    }
+    return 'Eşleşen Miladi tarih aralık dışında';
+  }, [convHijriDay, convHijriMonth, convHijriYear]);
 
   const requestPermission = async () => {
     const granted = await NotificationService.requestPermissions();
@@ -172,7 +326,6 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
   const getActiveRemindersForHoliday = (holiday: Holiday): number[] => {
     const key = getReminderKey(holiday);
     if (reminders[key]) return reminders[key];
-    // Eski yalnızca isim anahtarıyla kaydedilmiş 2026 kayıtlarıyla geriye dönük uyum
     if (holiday.date.startsWith('2026-') && reminders[holiday.name]) {
       return reminders[holiday.name];
     }
@@ -184,31 +337,30 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
 
     const key = getReminderKey(activeHoliday);
     const holidayName = activeHoliday.name;
-    const isAlreadySet = getActiveRemindersForHoliday(activeHoliday).includes(daysBefore);
+    const activeList = getActiveRemindersForHoliday(activeHoliday);
+    const isAlreadySet = activeList.includes(daysBefore);
 
     const targetDate = parseLocalDate(activeHoliday.date);
     targetDate.setDate(targetDate.getDate() - daysBefore);
     targetDate.setHours(9, 0, 0, 0);
 
-    const hashSeed = `${activeHoliday.date}_${holidayName}`;
-    let fnv = 2166136261;
-    for (let i = 0; i < hashSeed.length; i++) {
-      fnv ^= hashSeed.charCodeAt(i);
-      fnv = Math.imul(fnv, 16777619);
-    }
-    const notifId = 10000000 + (Math.abs(fnv | 0) % 9000000) * 10 + (daysBefore % 10);
-    const legacyNotifId =
-      Math.abs(hashSeed.split('').reduce((a, b) => a * 31 + b.charCodeAt(0), 7)) % 100000 +
-      daysBefore;
+    const notifId = computeHolidayNotifId(activeHoliday.date, holidayName, daysBefore);
 
     if (isAlreadySet) {
-      await NotificationService.cancelMany([notifId, legacyNotifId]);
+      await NotificationService.cancelMany([notifId]);
       setReminders((prev) => {
-        const current = prev[key] || (activeHoliday.date.startsWith('2026-') ? prev[holidayName] : []) || [];
+        const current =
+          prev[key] ?? (activeHoliday.date.startsWith('2026-') ? prev[holidayName] : undefined) ?? [];
         const updated = current.filter((d) => d !== daysBefore);
-        const newObj = { ...prev, [key]: updated };
-        if (updated.length === 0) delete newObj[key];
-        if (activeHoliday.date.startsWith('2026-')) delete newObj[holidayName];
+        const newObj = { ...prev };
+        if (activeHoliday.date.startsWith('2026-') && newObj[holidayName]) {
+          delete newObj[holidayName];
+        }
+        if (updated.length === 0) {
+          delete newObj[key];
+        } else {
+          newObj[key] = updated;
+        }
         return newObj;
       });
     } else {
@@ -223,17 +375,77 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
 
       const body =
         daysBefore === 0
-          ? `${holidayName} bugün. Mübarek olsun!`
+          ? `${holidayName} bugün.`
           : `${holidayName} gününe ${daysBefore} gün kaldı.`;
 
-      await NotificationService.schedule(notifId, holidayName, body, targetDate);
+      await NotificationService.schedule(notifId, holidayName, body, targetDate, {
+        type: 'holiday',
+        date: activeHoliday.date,
+        name: holidayName,
+        daysBefore,
+      });
 
-      setReminders((prev) => ({
-        ...prev,
-        [key]: [...(prev[key] || []), daysBefore],
-      }));
+      setReminders((prev) => {
+        const base =
+          prev[key] ?? (activeHoliday.date.startsWith('2026-') ? prev[holidayName] : undefined) ?? [];
+        const newObj = { ...prev, [key]: Array.from(new Set([...base, daysBefore])) };
+        if (activeHoliday.date.startsWith('2026-') && newObj[holidayName]) {
+          delete newObj[holidayName];
+        }
+        return newObj;
+      });
     }
   };
+
+  const handleAddCustomHoliday = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customTitle.trim() || !customDate) return;
+    const d = parseLocalDate(customDate);
+    const h = getHijriParts(d);
+    const desc = h
+      ? `${h.day} ${HIJRI_MONTHS_TR[h.month - 1]} ${h.year} · Özel Not`
+      : 'Kişisel Mübarek Gün Notu';
+    const newItem: Holiday = {
+      id: `custom_${Date.now()}`,
+      name: customTitle.trim(),
+      date: customDate,
+      desc,
+      isCustom: true,
+    };
+    setCustomHolidays((prev) => [...prev, newItem].sort((a, b) => a.date.localeCompare(b.date)));
+    setCustomTitle('');
+    setShowAddCustomModal(false);
+    setSelectedYear(d.getFullYear());
+  };
+
+  const removeCustomHoliday = async (id: string) => {
+    const target = customHolidays.find((c) => c.id === id);
+    setCustomHolidays((prev) => prev.filter((c) => c.id !== id));
+    if (target) {
+      const key = getReminderKey(target);
+      const idsToCancel = REMINDER_OPTIONS.map((opt) =>
+        computeHolidayNotifId(target.date, target.name, opt.daysBefore)
+      );
+      await NotificationService.cancelMany(idsToCancel);
+      setReminders((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
+  const selectableYears = useMemo(() => {
+    const years = new Set<number>([...SELECTABLE_YEARS, selectedYear]);
+    customHolidays.forEach((c) => {
+      const y = parseInt(c.date.slice(0, 4), 10);
+      if (Number.isFinite(y) && y >= 2020 && y <= 2100) {
+        years.add(y);
+      }
+    });
+    return Array.from(years).sort((a, b) => a - b);
+  }, [customHolidays, selectedYear]);
 
   const formatDateTR = (dateStr: string) => {
     return parseLocalDate(dateStr).toLocaleDateString('tr-TR', {
@@ -243,16 +455,19 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
     });
   };
 
-  const getDaysLeft = (dateStr: string) => computeDaysLeftLabel(dateStr);
+  const baseHolidays = useMemo(() => generateHolidaysForYear(selectedYear), [selectedYear]);
+  const yearCustomHolidays = useMemo(
+    () => customHolidays.filter((c) => c.date.startsWith(`${selectedYear}-`)),
+    [customHolidays, selectedYear]
+  );
 
-  const holidays = HOLIDAYS_BY_YEAR[selectedYear];
-  const hijriSpanLabel = selectedYear === 2026 ? '2026 · Hicrî 1447-1448' : '2027 · Hicrî 1448-1449';
-  const upcomingCount = holidays.filter((h) => getDaysLeft(h.date) !== 'Geçti').length;
-  const nextUpcomingIdx = holidays.findIndex((h) => getDaysLeft(h.date) !== 'Geçti');
-  const hasAnyUpcomingData =
-    STATIC_HOLIDAYS_2026.some((h) => getDaysLeft(h.date) !== 'Geçti') ||
-    STATIC_HOLIDAYS_2027.some((h) => getDaysLeft(h.date) !== 'Geçti');
-  const isPostCalendarYear = new Date().getFullYear() > 2027 || !hasAnyUpcomingData;
+  const holidays = useMemo(
+    () => [...baseHolidays, ...yearCustomHolidays].sort((a, b) => a.date.localeCompare(b.date)),
+    [baseHolidays, yearCustomHolidays]
+  );
+
+  const upcomingCount = holidays.filter((h) => computeDaysLeftLabel(h.date) !== 'Geçti').length;
+  const nextUpcomingIdx = holidays.findIndex((h) => computeDaysLeftLabel(h.date) !== 'Geçti');
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
@@ -272,68 +487,92 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
             Mübarek Günler
           </h2>
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate tabular-nums">
-            {hijriSpanLabel}
+            {selectedYear} · Hicrî Takvim ve Çevirici
           </p>
         </div>
-        <div className="w-11 shrink-0" />
+        <button
+          type="button"
+          onClick={() => setShowAddCustomModal(true)}
+          aria-label="Özel gün ekle"
+          className="min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-emerald-700 dark:text-emerald-400 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all shrink-0"
+        >
+          <Plus size={20} />
+        </button>
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 pb-10 space-y-3">
-        {/* Year Selector */}
-        <div className="limestone-surface bg-warm-100/90 dark:bg-slate-900/90 p-1 rounded-[10px] border border-limestone-200/10 arch-soft-shadow flex gap-1">
-          {([2026, 2027] as const).map((year) => (
+        {/* Multi-Year Selector */}
+        <div className="limestone-surface bg-warm-100/90 dark:bg-slate-900/90 p-1 rounded-[10px] border border-limestone-200/10 arch-soft-shadow flex gap-1 overflow-x-auto no-scrollbar">
+          {selectableYears.map((year) => (
             <button
               key={year}
               onClick={() => setSelectedYear(year)}
-              className={`flex-1 min-h-[40px] rounded-[8px] text-xs font-mono font-semibold transition-all tabular-nums ${
+              className={`flex-1 min-w-[60px] min-h-[38px] rounded-[8px] text-xs font-mono font-semibold transition-all tabular-nums ${
                 selectedYear === year
                   ? 'bg-emerald-600 text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {year} Takvimi
+              {year}
             </button>
           ))}
         </div>
 
-        {/* Quick Greeting Card Studio Shortcut */}
-        <button
-          type="button"
-          onClick={() => setActiveTab(AppTab.GREETING_CARDS)}
-          className="w-full min-h-[56px] px-4 py-3 rounded-[10px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow flex items-center justify-between gap-3 text-left active:scale-[0.99] transition-all"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-[8px] bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <Share2 size={17} />
+        {/* Utility Row: Hijri Converter + Greeting Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowConverterSheet(true)}
+            className="min-h-[54px] px-3.5 py-2.5 rounded-[10px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow flex items-center justify-between gap-2.5 text-left active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-[7px] bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <RefreshCcw size={15} />
+              </div>
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 block truncate">
+                  Hicrî ↔ Miladi Çevirici
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                  İstediğiniz tarihi hesaplayın
+                </span>
+              </div>
             </div>
-            <div className="min-w-0">
-              <span className="text-sm font-medium text-slate-900 dark:text-slate-100 block truncate">
-                Cuma ve Kandil Tebrik Kartları
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
-                Özel günler için görsel tebrik kartı hazırla
-              </span>
-            </div>
-          </div>
-          <ChevronRight size={17} className="text-slate-400 shrink-0" />
-        </button>
+            <ChevronRight size={16} className="text-slate-400 shrink-0" />
+          </button>
 
-        {isPostCalendarYear ? (
-          <div className="p-3.5 rounded-[10px] bg-amber-50/95 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
-            Takvim yakında güncellenecek. Şu anda yalnızca 2026 ve 2027 yılı verileri yer almaktadır.
-          </div>
-        ) : (
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400 px-1">
-            {upcomingCount > 0
-              ? `Yaklaşan ${upcomingCount} mübarek gün`
-              : `${selectedYear} yılı için yaklaşan gün kalmadı — 2027 Takvimi'ni inceleyebilirsiniz`}
-          </p>
-        )}
+          <button
+            type="button"
+            onClick={() => setActiveTab(AppTab.GREETING_CARDS)}
+            className="min-h-[54px] px-3.5 py-2.5 rounded-[10px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow flex items-center justify-between gap-2.5 text-left active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-[7px] bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Share2 size={15} />
+              </div>
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 block truncate">
+                  Tebrik Kartı Stüdyosu
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                  Kandil ve bayram kartı hazırla
+                </span>
+              </div>
+            </div>
+            <ChevronRight size={16} className="text-slate-400 shrink-0" />
+          </button>
+        </div>
+
+        <p className="text-xs font-medium text-slate-500 dark:text-slate-400 px-1">
+          {upcomingCount > 0
+            ? `${selectedYear} yılında yaklaşan ${upcomingCount} gün`
+            : `${selectedYear} yılı için yaklaşan gün kalmadı`}
+        </p>
 
         {holidays.map((holiday, idx) => {
           const activeReminders = getActiveRemindersForHoliday(holiday);
           const isSet = activeReminders.length > 0;
-          const daysLeft = getDaysLeft(holiday.date);
+          const daysLeft = computeDaysLeftLabel(holiday.date);
           const isPast = daysLeft === 'Geçti';
           const isToday = daysLeft === 'Bugün';
           const isNextUpcoming = !isToday && idx === nextUpcomingIdx;
@@ -341,7 +580,7 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
 
           return (
             <div
-              key={`${selectedYear}-${idx}`}
+              key={`${selectedYear}-${holiday.name}-${idx}`}
               className={`rounded-[10px] border transition-colors arch-soft-shadow ${
                 isToday
                   ? 'bg-emerald-600 text-white border-emerald-600'
@@ -386,64 +625,225 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
                   </div>
                 </div>
 
-                {!isPast && (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  {holiday.isCustom && holiday.id && (
                     <button
                       type="button"
-                      onClick={() => {
-                        const lower = holiday.name.toLowerCase();
-                        const occasion = lower.includes('bayram') ? 'bayram' : 'kandil';
-                        try {
-                          localStorage.setItem(
-                            'greeting_card_preset',
-                            JSON.stringify({ occasion, title: `${holiday.name} Mübarek Olsun` })
-                          );
-                        } catch {
-                          // Storage unavailable
-                        }
-                        setActiveTab(AppTab.GREETING_CARDS);
-                      }}
-                      aria-label={`${holiday.name} tebrik kartı hazırla`}
-                      className={`min-w-[44px] min-h-[44px] rounded-[7px] flex items-center justify-center transition-colors shrink-0 ${
-                        isToday
-                          ? 'bg-white/15 text-white hover:bg-white/25'
-                          : 'bg-warm-100 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30'
-                      }`}
+                      onClick={() => removeCustomHoliday(holiday.id!)}
+                      aria-label="Özel günü sil"
+                      className="min-w-[40px] min-h-[40px] rounded-[7px] flex items-center justify-center text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                     >
-                      <Share2 size={17} />
+                      <Trash2 size={16} />
                     </button>
+                  )}
 
-                    <button
-                      onClick={() => openReminderSettings(holiday)}
-                      aria-label={`${holiday.name} hatırlatıcı`}
-                      className={`min-w-[44px] min-h-[44px] rounded-[7px] flex items-center justify-center transition-colors shrink-0 relative ${
-                        isSet
-                          ? isToday
-                            ? 'bg-white text-emerald-700'
-                            : 'bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 border border-emerald-600/20'
-                          : isToday
+                  {!isPast && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lower = holiday.name.toLowerCase();
+                          const occasion = lower.includes('bayram') ? 'bayram' : 'kandil';
+                          try {
+                            localStorage.setItem(
+                              'greeting_card_preset',
+                              JSON.stringify({ occasion, title: `${holiday.name} Mübarek Olsun` })
+                            );
+                          } catch {}
+                          setActiveTab(AppTab.GREETING_CARDS);
+                        }}
+                        aria-label={`${holiday.name} tebrik kartı hazırla`}
+                        className={`min-w-[42px] min-h-[42px] rounded-[7px] flex items-center justify-center transition-colors shrink-0 ${
+                          isToday
                             ? 'bg-white/15 text-white hover:bg-white/25'
-                            : 'bg-warm-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-700'
-                      }`}
-                    >
-                      {isSet ? <Bell size={18} fill="currentColor" /> : <BellOff size={18} />}
-                      {isSet && (
-                        <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-[4px] bg-gold-500 text-[9px] font-bold text-white tabular-nums">
-                          {activeReminders.length}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-                )}
+                            : 'bg-warm-100 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30'
+                        }`}
+                      >
+                        <Share2 size={16} />
+                      </button>
+
+                      <button
+                        onClick={() => openReminderSettings(holiday)}
+                        aria-label={`${holiday.name} hatırlatıcı`}
+                        className={`min-w-[42px] min-h-[42px] rounded-[7px] flex items-center justify-center transition-colors shrink-0 relative ${
+                          isSet
+                            ? isToday
+                              ? 'bg-white text-emerald-700'
+                              : 'bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 border border-emerald-600/20'
+                            : isToday
+                              ? 'bg-white/15 text-white hover:bg-white/25'
+                              : 'bg-warm-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                        }`}
+                      >
+                        {isSet ? <Bell size={17} fill="currentColor" /> : <BellOff size={17} />}
+                        {isSet && (
+                          <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-[4px] bg-gold-500 text-[9px] font-bold text-white tabular-nums">
+                            {activeReminders.length}
+                          </span>
+                        )}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           );
         })}
 
         <p className="text-center pt-2 text-[11px] text-slate-500 dark:text-slate-400">
-          Diyanet İşleri Başkanlığı {selectedYear} Dini Günler Takvimine göre düzenlenmiştir.
+          {selectedYear <= 2027
+            ? `Diyanet İşleri Başkanlığı ${selectedYear} takvimine göre düzenlenmiştir.`
+            : `${selectedYear} yılı Ümmü'l-Kurâ Hicrî algoritması ile hesaplanmıştır.`}
         </p>
       </div>
+
+      {/* Hijri <-> Gregorian Converter Sheet */}
+      <PortalSheet
+        isOpen={showConverterSheet}
+        onClose={() => setShowConverterSheet(false)}
+        alignDesktopCenter
+        maxWidthClass="max-w-[480px]"
+        heightClass="max-h-[min(86dvh,calc(var(--vvh,100dvh)-20px))]"
+        ariaLabel="Hicri Miladi Çevirici"
+      >
+        <div className="px-5 pt-4 pb-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50">
+              Hicrî ↔ Miladi Tarih Çevirici
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Çift yönlü hızlı tarih hesaplama
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowConverterSheet(false)}
+            className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-500"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-5 overflow-y-auto no-scrollbar">
+          <div className="p-4 rounded-[10px] bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+              Miladi Tarihten Hicrîye
+            </label>
+            <input
+              type="date"
+              value={convGregorian}
+              onChange={(e) => setConvGregorian(e.target.value)}
+              className="w-full min-h-[44px] px-3 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 pt-1">
+              {convertedHijriResult}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-[10px] bg-warm-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-3">
+            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+              Hicrî Tarihten Miladiye
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <select
+                value={convHijriDay}
+                onChange={(e) => setConvHijriDay(Number(e.target.value))}
+                className="min-h-[44px] px-2 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+              >
+                {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+              <select
+                value={convHijriMonth}
+                onChange={(e) => setConvHijriMonth(Number(e.target.value))}
+                className="min-h-[44px] px-2 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+              >
+                {HIJRI_MONTHS_TR.map((m, idx) => (
+                  <option key={m} value={idx + 1}>{m}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1300}
+                max={1600}
+                value={convHijriYearDraft}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                  setConvHijriYearDraft(digits);
+                  const parsed = parseInt(digits, 10);
+                  if (Number.isFinite(parsed) && parsed >= 1300 && parsed <= 1600) {
+                    setConvHijriYear(parsed);
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = parseInt(convHijriYearDraft, 10);
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.max(1300, Math.min(1600, parsed))
+                    : 1448;
+                  setConvHijriYear(clamped);
+                  setConvHijriYearDraft(String(clamped));
+                }}
+                className="min-h-[44px] px-2 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 font-mono"
+              />
+            </div>
+            <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 pt-1">
+              {convertedGregorianResult}
+            </p>
+          </div>
+        </div>
+      </PortalSheet>
+
+      {/* Add Custom Holiday Dialog */}
+      <PortalDialog
+        isOpen={showAddCustomModal}
+        onClose={() => setShowAddCustomModal(false)}
+        maxWidthClass="max-w-[360px]"
+        panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-5 border border-limestone-200/10 arch-soft-shadow"
+        ariaLabel="Özel Gün Ekle"
+      >
+        <form onSubmit={handleAddCustomHoliday} className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50">
+              Özel Gün / Hatırlatma Ekle
+            </h3>
+            <button type="button" onClick={() => setShowAddCustomModal(false)} className="text-slate-400">
+              <X size={18} />
+            </button>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300 block mb-1">Başlık</label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                placeholder="Örn: Hatim Duası / Mevlid"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                className="w-full min-h-[44px] px-3 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300 block mb-1">Tarih</label>
+              <input
+                type="date"
+                required
+                value={customDate}
+                onChange={(e) => setCustomDate(e.target.value)}
+                className="w-full min-h-[44px] px-3 rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-[9px] font-semibold text-sm"
+          >
+            Takvime Ekle
+          </button>
+        </form>
+      </PortalDialog>
 
       {/* Reminder Settings Modal */}
       <PortalSheet

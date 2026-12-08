@@ -1,12 +1,15 @@
 
 import { Surah, Verse } from "../types";
 import { JUZ_BOUNDARIES, SURAH_META } from "../data/quran_data";
+import { getMushafPageBounds } from "../data/mushaf_pages";
+import { normalizeTurkishSearch, stripArabicDiacritics } from "../utils/appHelpers";
 
 const DB_NAME = 'NurAppDB';
-const DB_VERSION = 3; // Namaz vakti önbellek store'u eklendi
+const DB_VERSION = 4; // tafsir_cache store eklendi
 const STORE_NAME = 'quran_full';
 const HADITH_STORE_NAME = 'hadith_bukhari';
 const PRAYER_CACHE_STORE_NAME = 'prayer_cache';
+const TAFSIR_CACHE_STORE_NAME = 'tafsir_cache';
 
 const PRAYER_CACHE_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000; // 60 gün
 const LEGACY_PRAYER_PREFIXES = [
@@ -20,6 +23,12 @@ export interface PrayerCacheEntry<T = unknown> {
     data: T;
     updatedAt: number;
     expiresAt?: number;
+}
+
+export interface QuranVerseSearchHit {
+    surahId: number;
+    surahName: string;
+    verse: Verse;
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -73,10 +82,52 @@ const openDB = (): Promise<IDBDatabase> => {
                 const prayerStore = db.createObjectStore(PRAYER_CACHE_STORE_NAME, { keyPath: 'key' });
                 prayerStore.createIndex('updatedAt', 'updatedAt', { unique: false });
             }
+
+            // Tefsir / Ek Meal / Okunuş Önbellek Store'u (v4)
+            if (!db.objectStoreNames.contains(TAFSIR_CACHE_STORE_NAME)) {
+                db.createObjectStore(TAFSIR_CACHE_STORE_NAME, { keyPath: 'key' });
+            }
         };
     });
 
     return dbPromise;
+};
+
+// --- TEFSİR & ÇEVİRİ ÖNBELLEK (INDEXEDDB) ---
+
+export const getTafsirCache = async <T = string>(key: string): Promise<T | null> => {
+    if (typeof indexedDB === 'undefined') return null;
+    try {
+        const db = await openDB();
+        return await new Promise<T | null>((resolve) => {
+            const tx = db.transaction([TAFSIR_CACHE_STORE_NAME], 'readonly');
+            const store = tx.objectStore(TAFSIR_CACHE_STORE_NAME);
+            const req = store.get(key);
+            req.onsuccess = () => {
+                const res = req.result as { key: string; value: T } | undefined;
+                resolve(res ? res.value : null);
+            };
+            req.onerror = () => resolve(null);
+        });
+    } catch {
+        return null;
+    }
+};
+
+export const setTafsirCache = async <T = string>(key: string, value: T): Promise<void> => {
+    if (typeof indexedDB === 'undefined') return;
+    try {
+        const db = await openDB();
+        await new Promise<void>((resolve) => {
+            const tx = db.transaction([TAFSIR_CACHE_STORE_NAME], 'readwrite');
+            const store = tx.objectStore(TAFSIR_CACHE_STORE_NAME);
+            store.put({ key, value, updatedAt: Date.now() });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        });
+    } catch {
+        // Ignore cache write errors
+    }
 };
 
 // --- NAMAZ VAKTİ ÖNBELLEK (INDEXEDDB) FONKSİYONLARI ---
@@ -146,8 +197,6 @@ export const migrateAndEvictPrayerCaches = async (): Promise<void> => {
 
     const now = Date.now();
 
-    // 1. Eski localStorage vakit/ilçe önbellek anahtarlarını IndexedDB'ye taşı ve localStorage'dan temizle
-    // Kullanıcı verisi anahtarlarına (kaza_counts, zikir_*, user_stats, completed_prayers_*, daily_tasks, vb.) kesinlikle dokunulmaz.
     if (typeof localStorage !== 'undefined') {
         const keysToMigrate: string[] = [];
         try {
@@ -187,7 +236,6 @@ export const migrateAndEvictPrayerCaches = async (): Promise<void> => {
         }
     }
 
-    // 2. IndexedDB içindeki 60 günden eski veya süresi dolmuş vakit önbelleklerini temizle
     if (typeof indexedDB !== 'undefined') {
         try {
             const db = await openDB();
@@ -230,7 +278,7 @@ export const checkQuranDataExists = async (): Promise<boolean> => {
             };
             countRequest.onerror = () => resolve(false);
         });
-    } catch (e) {
+    } catch {
         return false;
     }
 };
@@ -261,6 +309,113 @@ export const getSurahFromDB = async (id: number): Promise<Surah | undefined> => 
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject("Veri okuma hatası.");
     });
+};
+
+export const getMushafPageFromDB = async (
+    pageNumber: number
+): Promise<{ page: number; verses: Array<Verse & { surahName: string }> } | null> => {
+    const bounds = getMushafPageBounds(pageNumber);
+    try {
+        const db = await openDB();
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction([STORE_NAME], 'readonly');
+            const store = tx.objectStore(STORE_NAME);
+            const range = IDBKeyRange.bound(bounds.start.s, Math.min(114, bounds.end.s));
+            const req = store.openCursor(range);
+            const collected: Array<Verse & { surahName: string }> = [];
+
+            req.onsuccess = (event) => {
+                const cursor = (event.target as IDBRequest).result as IDBCursorWithValue | null;
+                if (!cursor) {
+                    resolve({ page: bounds.page, verses: collected });
+                    return;
+                }
+                const surah = cursor.value as Surah;
+                let list = surah.verses || [];
+                if (surah.id === bounds.start.s) {
+                    list = list.filter((v) => v.verse_number >= bounds.start.v);
+                }
+                if (surah.id === bounds.end.s && bounds.end.v < 999) {
+                    list = list.filter((v) => v.verse_number <= bounds.end.v);
+                }
+                for (const v of list) {
+                    collected.push({ ...v, surahName: surah.name });
+                }
+                cursor.continue();
+            };
+            req.onerror = () => reject(new Error("Sayfa okuma hatası."));
+        });
+    } catch {
+        return null;
+    }
+};
+
+export const searchQuranVersesInDB = async (
+    query: string,
+    limit = 60
+): Promise<QuranVerseSearchHit[]> => {
+    const trimmed = (query || '').trim();
+    if (!trimmed) return [];
+
+    // Sure:Ayet kısayolu (ör. 2:255, 36:58)
+    const refMatch = trimmed.match(/^(\d{1,3})\s*[:.]\s*(\d{1,3})$/);
+    if (refMatch) {
+        const surahId = Number(refMatch[1]);
+        const verseNum = Number(refMatch[2]);
+        if (surahId >= 1 && surahId <= 114 && verseNum >= 1) {
+            const surah = await getSurahFromDB(surahId);
+            const verse = surah?.verses?.find((v) => v.verse_number === verseNum);
+            if (surah && verse) {
+                return [{ surahId: surah.id, surahName: surah.name, verse }];
+            }
+        }
+    }
+
+    const normQuery = normalizeTurkishSearch(trimmed);
+    const arabicQuery = stripArabicDiacritics(trimmed);
+    if (normQuery.length < 2 && arabicQuery.length < 2) return [];
+
+    try {
+        const db = await openDB();
+        return await new Promise<QuranVerseSearchHit[]>((resolve) => {
+            const tx = db.transaction([STORE_NAME], 'readonly');
+            const store = tx.objectStore(STORE_NAME);
+            const req = store.openCursor();
+            const hits: QuranVerseSearchHit[] = [];
+
+            req.onsuccess = (event) => {
+                const cursor = (event.target as IDBRequest).result as IDBCursorWithValue | null;
+                if (!cursor || hits.length >= limit) {
+                    resolve(hits);
+                    return;
+                }
+                const surah = cursor.value as Surah;
+                for (const verse of surah.verses || []) {
+                    const trMatch =
+                        normQuery.length >= 2 &&
+                        normalizeTurkishSearch(verse.turkish || '').includes(normQuery);
+                    const arMatch =
+                        arabicQuery.length >= 2 &&
+                        stripArabicDiacritics(verse.arabic || '').includes(arabicQuery);
+                    if (trMatch || arMatch) {
+                        hits.push({
+                            surahId: surah.id,
+                            surahName: surah.name,
+                            verse,
+                        });
+                        if (hits.length >= limit) {
+                            resolve(hits);
+                            return;
+                        }
+                    }
+                }
+                cursor.continue();
+            };
+            req.onerror = () => resolve(hits);
+        });
+    } catch {
+        return [];
+    }
 };
 
 export const getJuzFromDB = async (juzId: number): Promise<{verses: Verse[], meta: string} | null> => {
@@ -308,7 +463,7 @@ export const getJuzFromDB = async (juzId: number): Promise<{verses: Verse[], met
             
             request.onerror = () => reject("Veri okuma hatası.");
         });
-    } catch (e) {
+    } catch {
         return null;
     }
 };
@@ -337,7 +492,7 @@ export const checkHadithDataExists = async (): Promise<boolean> => {
             countRequest.onsuccess = () => resolve(countRequest.result > 0);
             countRequest.onerror = () => resolve(false);
         });
-    } catch (e) {
+    } catch {
         return false;
     }
 };
@@ -380,7 +535,7 @@ export const getHadithsByPage = async (page: number): Promise<any[]> => {
     });
 };
 
-export const searchHadiths = async (query: string): Promise<any[]> => {
+export const searchHadiths = async (query: string, limit = 500): Promise<any[]> => {
     const db = await openDB();
     return new Promise((resolve, reject) => {
         const transaction = db.transaction([HADITH_STORE_NAME], 'readonly');
@@ -388,36 +543,18 @@ export const searchHadiths = async (query: string): Promise<any[]> => {
         const request = store.openCursor();
         
         const results: any[] = [];
-        
-        // Türkçe karakter ve şapkalı harf normalizasyonu
-        const normalizeSearchText = (text: string) => {
-            return text
-                .toLocaleLowerCase('tr')
-                .replace(/â/g, 'a')
-                .replace(/î/g, 'i')
-                .replace(/û/g, 'u')
-                .replace(/ş/g, 's')
-                .replace(/ğ/g, 'g')
-                .replace(/ç/g, 'c')
-                .replace(/ü/g, 'u')
-                .replace(/ö/g, 'o')
-                .replace(/ı/g, 'i');
-        };
-
-        const normalizedQuery = normalizeSearchText(query);
+        const normalizedQuery = normalizeTurkishSearch(query);
 
         request.onsuccess = (event) => {
             const cursor = (event.target as IDBRequest).result as IDBCursorWithValue;
             if (cursor) {
                 const hadith = cursor.value;
                 
-                // Normalizasyon ile karşılaştırma
-                if (hadith.text && normalizeSearchText(hadith.text).includes(normalizedQuery)) {
+                if (hadith.text && normalizeTurkishSearch(hadith.text).includes(normalizedQuery)) {
                     results.push(hadith);
                 }
                 
-                // Limit search results to avoid freezing UI
-                if (results.length >= 100) {
+                if (results.length >= limit) {
                     resolve(results);
                     return;
                 }

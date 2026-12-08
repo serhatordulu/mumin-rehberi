@@ -1,16 +1,27 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
     BookOpen, Search, ChevronRight, ChevronLeft, Copy, AlertTriangle,
     Loader2, RefreshCcw, Download, WifiOff, Brain, Eye, EyeOff,
     PlayCircle, StopCircle, Repeat, X, Check, AppIcon,
-    Target, Sliders, Plus, Minus, Award, Share2, Sun, Moon, Feather
+    Target, Sliders, Plus, Minus, Award, Share2, Sun, Moon, Feather,
+    Bookmark, PenLine, ImageIcon, Type
 } from './Icons';
-import { Share } from '@capacitor/share';
 import { JUZ_BOUNDARIES, SURAH_META } from '../data/quran_data';
-import { normalizeTurkishSearch } from '../data/turkey_data';
-import { Surah, Verse } from '../types';
-import { checkQuranDataExists, saveQuranToDB, getSurahFromDB, clearQuranDB } from '../services/db';
+import { getMushafPageForAyah, isSajdaVerse, MUSHAF_PAGE_STARTS } from '../data/mushaf_pages';
+import { normalizeTurkishSearch, copyTextToClipboard, shareOrCopyText } from '../utils/appHelpers';
+import { AppTab, Surah, Verse } from '../types';
+import {
+    checkQuranDataExists,
+    saveQuranToDB,
+    getSurahFromDB,
+    clearQuranDB,
+    searchQuranVersesInDB,
+    getMushafPageFromDB,
+    getTafsirCache,
+    setTafsirCache,
+    QuranVerseSearchHit,
+} from '../services/db';
 import { useApp } from '../contexts/AppContext';
 import { useAudio } from '../contexts/AudioContext';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
@@ -28,10 +39,26 @@ import {
     formatGoalSummary,
     getEstimatedSurahPages,
 } from '../services/hatimService';
+import {
+    QuranBookmark,
+    QuranLastPosition,
+    QuranReaderPrefs,
+    QuranMealEdition,
+    loadQuranBookmarks,
+    toggleQuranBookmark,
+    upsertQuranBookmarkNote,
+    loadLastQuranPosition,
+    saveLastQuranPosition,
+    loadReaderPrefs,
+    saveReaderPrefs,
+    cacheAyahAudioBatch,
+    resolveAyahAudioPlayableUrl,
+} from '../services/quranBookmarksService';
 import mushafPaperHeaderImg from '../src/assets/images/mushaf_paper_header_1795957682135.jpg';
 
 type TafsirSource = 'elmalili' | 'diyanet';
 type QuranReadingMode = 'daylight' | 'sepia' | 'night';
+type ListSubTab = 'surahs' | 'pages' | 'bookmarks';
 
 const READING_MODE_STORAGE_KEY = 'quran_reading_mode_v1';
 
@@ -131,6 +158,28 @@ const READING_MODES: Record<QuranReadingMode, ReadingThemeTokens> = {
     },
 };
 
+const ARABIC_FONT_SCALE: Record<number, string> = {
+    1: 'text-[1.4rem] leading-[2.3]',
+    2: 'text-[1.65rem] leading-[2.45]',
+    3: 'text-[clamp(1.7rem,5vw,2.25rem)] leading-[2.55]',
+    4: 'text-[2.25rem] leading-[2.6]',
+    5: 'text-[2.6rem] leading-[2.7]',
+};
+
+const TURKISH_FONT_SCALE: Record<number, string> = {
+    1: 'text-[13px] leading-[1.65]',
+    2: 'text-[14px] leading-[1.7]',
+    3: 'text-[15px] leading-[1.75]',
+    4: 'text-[17px] leading-[1.8]',
+    5: 'text-[19px] leading-[1.85]',
+};
+
+const MEAL_EDITION_LABELS: Record<QuranMealEdition, string> = {
+    'tr.diyanet': 'Diyanet İşleri',
+    'tr.yazir': 'Elmalılı Hamdi Yazır',
+    'tr.ates': 'Süleyman Ateş',
+};
+
 const getInitialReadingMode = (): QuranReadingMode => {
     try {
         const stored = localStorage.getItem(READING_MODE_STORAGE_KEY);
@@ -162,10 +211,41 @@ const getSurahJuzRangeLabel = (surahData: Surah): string => {
     return startJuz === endJuz ? `${startJuz}. Cüz` : `${startJuz}.–${endJuz}. Cüz`;
 };
 
+// Safe React-only Tajweed color token rendering (Madd, Shaddah/Ghunnah, Qalqalah words)
+const renderArabicWithTajweed = (text: string, isNight: boolean): React.ReactNode => {
+    const words = text.split(/(\s+)/);
+    return words.map((token, idx) => {
+        if (/^\s+$/.test(token)) return token;
+        if (token.includes('\u0653') || token.includes('\u06E4')) {
+            return (
+                <span key={idx} className={isNight ? 'text-rose-300' : 'text-rose-700'}>
+                    {token}
+                </span>
+            );
+        }
+        if ((token.includes('\u0651') && (token.includes('ن') || token.includes('م'))) || token.includes('\u064B') || token.includes('\u064C') || token.includes('\u064D')) {
+            return (
+                <span key={idx} className={isNight ? 'text-emerald-300' : 'text-emerald-700'}>
+                    {token}
+                </span>
+            );
+        }
+        if (/[قطبجد]\u0652/.test(token)) {
+            return (
+                <span key={idx} className={isNight ? 'text-sky-300' : 'text-sky-700'}>
+                    {token}
+                </span>
+            );
+        }
+        return token;
+    });
+};
+
 export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boolean }> = ({ onBack, initialMemoMode = false }) => {
-    const { vibrationEnabled, registerBackHandler } = useApp();
+    const { vibrationEnabled, registerBackHandler, setActiveTab } = useApp();
     const { pauseAudio } = useAudio();
-    const [view, setView] = useState<'loading' | 'download' | 'list' | 'reader'>('loading');
+    const [view, setView] = useState<'loading' | 'download' | 'list' | 'reader' | 'page_reader'>('loading');
+    const [listTab, setListTab] = useState<ListSubTab>('surahs');
     const [downloadProgress, setDownloadProgress] = useState(0);
     const [downloadStep, setDownloadStep] = useState("");
     const [isDownloading, setIsDownloading] = useState(false);
@@ -173,23 +253,51 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
     const [selectedSurahId, setSelectedSurahId] = useState<number | null>(null);
     const [selectedSurahData, setSelectedSurahData] = useState<Surah | null>(null);
+    const [scrollToVerseNum, setScrollToVerseNum] = useState<number | null>(null);
     const [searchTerm, setSearchTerm] = useState("");
+    const [verseSearchHits, setVerseSearchHits] = useState<QuranVerseSearchHit[]>([]);
+    const [searchingVerses, setSearchingVerses] = useState(false);
+
+    // 604-page Mushaf state
+    const [activeMushafPage, setActiveMushafPage] = useState<number>(1);
+    const [mushafPageVerses, setMushafPageVerses] = useState<Array<Verse & { surahName: string }>>([]);
+    const [pageJumpDraft, setPageJumpDraft] = useState('1');
+
+    // Bookmarks, notes & prefs
+    const [bookmarks, setBookmarks] = useState<QuranBookmark[]>(() => loadQuranBookmarks());
+    const [lastPosition, setLastPosition] = useState<QuranLastPosition | null>(() => loadLastQuranPosition());
+    const [prefs, setPrefs] = useState<QuranReaderPrefs>(() => loadReaderPrefs());
+    const [showReaderControls, setShowReaderControls] = useState(false);
+    const [noteTarget, setNoteTarget] = useState<{ surahId: number; verse: Verse; surahName: string } | null>(null);
+    const [noteDraft, setNoteDraft] = useState('');
+
+    // Alternate meal & transliteration caches keyed by `${surahId}:${verseNumber}`
+    const [altMealMap, setAltMealMap] = useState<Record<string, string>>({});
+    const [translitMap, setTranslitMap] = useState<Record<string, string>>({});
+    const [extraEditionLoading, setExtraEditionLoading] = useState(false);
+
     const [copiedVerseId, setCopiedVerseId] = useState<number | null>(null);
     const [showResetConfirm, setShowResetConfirm] = useState(false);
 
     // Tafsir Modal State
     const [tafsirVerse, setTafsirVerse] = useState<Verse | null>(null);
+    const [tafsirSurahName, setTafsirSurahName] = useState<string>('');
     const [tafsirLoading, setTafsirLoading] = useState(false);
     const [tafsirContent, setTafsirContent] = useState<string | null>(null);
     const [tafsirSource, setTafsirSource] = useState<TafsirSource>('elmalili');
 
-    // Memorization Mode State
+    // Memorization Mode State (Single + A-B Range Loop + Playback Speed + Offline Cache)
     const [isMemoMode, setIsMemoMode] = useState(initialMemoMode);
     const [blurArabic, setBlurArabic] = useState(false);
     const [blurTurkish, setBlurTurkish] = useState(false);
     const [loopCount, setLoopCount] = useState(3);
-    const [playingVerse, setPlayingVerse] = useState<{id: number, currentLoop: number, maxLoop: number} | null>(null);
+    const [memoSpeed, setMemoSpeed] = useState<0.75 | 1 | 1.25>(1);
+    const [rangeStart, setRangeStart] = useState('1');
+    const [rangeEnd, setRangeEnd] = useState('5');
+    const [activeRangeQueue, setActiveRangeQueue] = useState<number[] | null>(null);
+    const [playingVerse, setPlayingVerse] = useState<{ id: number; currentLoop: number; maxLoop: number } | null>(null);
     const [autoStartMemo] = useState(initialMemoMode);
+    const [offlineAudioProgress, setOfflineAudioProgress] = useState<string | null>(null);
 
     // Hatim Progress State
     const [hatim, setHatim] = useState<HatimProgressState>(() => loadHatimProgress());
@@ -204,30 +312,49 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
     const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const objectAudioUrlRef = useRef<string | null>(null);
     const tafsirAbortRef = useRef<AbortController | null>(null);
     const downloadAbortRef = useRef<AbortController | null>(null);
     const downloadCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isMountedRef = useRef(true);
+    const mushafScrollRef = useRef<HTMLDivElement | null>(null);
+    const activeRangeQueueRef = useRef<number[] | null>(null);
+    activeRangeQueueRef.current = activeRangeQueue;
+    const memoSpeedRef = useRef(memoSpeed);
+    memoSpeedRef.current = memoSpeed;
 
-    const handleAudioEnded = useRef(() => {
-        setPlayingVerse(prev => {
+    const handleAudioEndedRef = useRef(() => {
+        setPlayingVerse((prev) => {
             if (!prev) return null;
             const nextLoop = prev.currentLoop + 1;
             if (prev.maxLoop === 0 || nextLoop <= prev.maxLoop) {
                 if (audioRef.current) {
                     audioRef.current.currentTime = 0;
+                    audioRef.current.playbackRate = memoSpeedRef.current;
                     audioRef.current.play().catch(() => setPlayingVerse(null));
                 }
                 return { ...prev, currentLoop: nextLoop };
+            }
+            const queue = activeRangeQueueRef.current;
+            if (queue && queue.length > 0) {
+                const idx = queue.indexOf(prev.id);
+                if (idx >= 0 && idx + 1 < queue.length) {
+                    return { id: queue[idx + 1], currentLoop: 1, maxLoop: prev.maxLoop };
+                }
             }
             return null;
         });
     });
 
-    // Unmount sırasında sesi tamamen durdur ve event listener'ı temizle
+    useEffect(() => {
+        if (!playingVerse && activeRangeQueue !== null) {
+            setActiveRangeQueue(null);
+        }
+    }, [playingVerse, activeRangeQueue]);
+
     useEffect(() => {
         isMountedRef.current = true;
-        const listener = () => handleAudioEnded.current();
+        const listener = () => handleAudioEndedRef.current();
         const audio = new Audio();
         audio.addEventListener('ended', listener);
         audioRef.current = audio;
@@ -244,6 +371,10 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             audio.removeEventListener('ended', listener);
             audio.removeAttribute('src');
             audioRef.current = null;
+            if (objectAudioUrlRef.current) {
+                URL.revokeObjectURL(objectAudioUrlRef.current);
+                objectAudioUrlRef.current = null;
+            }
         };
     }, []);
 
@@ -256,8 +387,16 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
     useEffect(() => {
         return registerBackHandler('quran-reader', () => {
+            if (noteTarget) {
+                setNoteTarget(null);
+                return true;
+            }
             if (tafsirVerse) {
                 closeTafsirModal();
+                return true;
+            }
+            if (showReaderControls) {
+                setShowReaderControls(false);
                 return true;
             }
             if (showHatimSheet) {
@@ -268,47 +407,111 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 setShowResetConfirm(false);
                 return true;
             }
-            if (view === 'reader') {
+            if (view === 'reader' || view === 'page_reader') {
                 setSelectedSurahId(null);
                 setView('list');
                 setPlayingVerse(null);
+                setActiveRangeQueue(null);
                 notifyAdTransitionOpportunity();
                 return true;
             }
             return false;
         });
-    }, [registerBackHandler, tafsirVerse, showHatimSheet, showResetConfirm, view]);
+    }, [registerBackHandler, noteTarget, tafsirVerse, showReaderControls, showHatimSheet, showResetConfirm, view]);
 
     useEffect(() => {
         const audio = audioRef.current;
         if (!audio) return;
 
+        let cancelled = false;
         if (playingVerse) {
-            const src = `https://cdn.islamic.network/quran/audio/128/ar.alafasy/${playingVerse.id}.mp3`;
-            if (audio.src !== src) {
-                audio.src = src;
-                audio.load();
-            } else {
-                audio.currentTime = 0;
-            }
-            audio.play().catch(e => {
-                if (e?.name !== 'AbortError') {
-                    console.error("Audio play error", e);
-                    setPlayingVerse(null);
+            resolveAyahAudioPlayableUrl(playingVerse.id).then((playableUrl) => {
+                if (cancelled || !audioRef.current) {
+                    if (playableUrl.startsWith('blob:')) {
+                        try {
+                            URL.revokeObjectURL(playableUrl);
+                        } catch {}
+                    }
+                    return;
                 }
+                if (objectAudioUrlRef.current && objectAudioUrlRef.current !== playableUrl) {
+                    URL.revokeObjectURL(objectAudioUrlRef.current);
+                    objectAudioUrlRef.current = null;
+                }
+                if (playableUrl.startsWith('blob:')) {
+                    objectAudioUrlRef.current = playableUrl;
+                }
+                audioRef.current.playbackRate = memoSpeed;
+                if (audioRef.current.src !== playableUrl) {
+                    audioRef.current.src = playableUrl;
+                    audioRef.current.load();
+                } else {
+                    audioRef.current.currentTime = 0;
+                }
+                audioRef.current.play().catch((e) => {
+                    if (e?.name !== 'AbortError') {
+                        setPlayingVerse(null);
+                    }
+                });
             });
         } else {
             audio.pause();
             audio.currentTime = 0;
         }
-    }, [playingVerse]);
+        return () => {
+            cancelled = true;
+        };
+    }, [playingVerse, memoSpeed]);
+
+    useEffect(() => {
+        if (audioRef.current) {
+            audioRef.current.playbackRate = memoSpeed;
+        }
+    }, [memoSpeed]);
 
     const togglePlayVerse = (globalVerseId: number) => {
         if (playingVerse && playingVerse.id === globalVerseId) {
             setPlayingVerse(null);
+            setActiveRangeQueue(null);
         } else {
             pauseAudio();
+            setActiveRangeQueue(null);
             setPlayingVerse({ id: globalVerseId, currentLoop: 1, maxLoop: loopCount });
+        }
+    };
+
+    const startRangeMemorization = () => {
+        if (!selectedSurahData) return;
+        const maxV = selectedSurahData.verse_count;
+        const sV = Math.max(1, Math.min(maxV, Number(rangeStart) || 1));
+        const eV = Math.max(sV, Math.min(maxV, Number(rangeEnd) || sV));
+        const queue = selectedSurahData.verses
+            .filter((v) => v.verse_number >= sV && v.verse_number <= eV)
+            .map((v) => v.id);
+        if (queue.length === 0) return;
+        pauseAudio();
+        setActiveRangeQueue(queue);
+        setPlayingVerse({ id: queue[0], currentLoop: 1, maxLoop: loopCount === 0 ? 1 : loopCount });
+    };
+
+    const handleDownloadOfflineAyahRange = async () => {
+        if (!selectedSurahData) return;
+        const maxV = selectedSurahData.verse_count;
+        const sV = Math.max(1, Math.min(maxV, Number(rangeStart) || 1));
+        const eV = Math.max(sV, Math.min(maxV, Number(rangeEnd) || maxV));
+        const ids = selectedSurahData.verses
+            .filter((v) => v.verse_number >= sV && v.verse_number <= eV)
+            .map((v) => v.id);
+        if (ids.length === 0) return;
+
+        setOfflineAudioProgress(`0/${ids.length}`);
+        const count = await cacheAyahAudioBatch(ids, (done, total) => {
+            if (isMountedRef.current) setOfflineAudioProgress(`${done}/${total}`);
+        });
+        if (isMountedRef.current) {
+            setOfflineAudioProgress(null);
+            setShareFeedback(`${count} ayet sesi çevrimdışı kaydedildi`);
+            setTimeout(() => setShareFeedback(null), 2400);
         }
     };
 
@@ -318,13 +521,134 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
     useEffect(() => {
         if (selectedSurahId) {
-            loadSurahContent(selectedSurahId);
+            loadSurahContent(selectedSurahId, scrollToVerseNum);
         }
     }, [selectedSurahId]);
 
+    // Global 6.236 Ayet Araması (Debounce 280ms)
     useEffect(() => {
-        if (tafsirVerse && selectedSurahData) {
-            fetchTafsir(tafsirVerse, selectedSurahData.id);
+        if (view !== 'list') return;
+        const trimmed = searchTerm.trim();
+        if (trimmed.length < 2) {
+            setVerseSearchHits([]);
+            setSearchingVerses(false);
+            return;
+        }
+        let cancelled = false;
+        setSearchingVerses(true);
+        const timer = setTimeout(async () => {
+            const hits = await searchQuranVersesInDB(trimmed, 40);
+            if (!cancelled && isMountedRef.current) {
+                setVerseSearchHits(hits);
+                setSearchingVerses(false);
+            }
+        }, 280);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [searchTerm, view]);
+
+    // Scroll to requested verse after surah opens
+    useEffect(() => {
+        if (view === 'reader' && selectedSurahData && scrollToVerseNum) {
+            const timer = setTimeout(() => {
+                const el = document.getElementById(`verse-item-${selectedSurahData.id}-${scrollToVerseNum}`);
+                if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+                setScrollToVerseNum(null);
+            }, 220);
+            return () => clearTimeout(timer);
+        }
+    }, [view, selectedSurahData, scrollToVerseNum]);
+
+    // Load alternate meal or transliteration if active for selected surah or 604-page Mushaf view
+    useEffect(() => {
+        const targetSurahIds: number[] =
+            view === 'reader' && selectedSurahData
+                ? [selectedSurahData.id]
+                : view === 'page_reader' && mushafPageVerses.length > 0
+                    ? Array.from(new Set(mushafPageVerses.map((v) => v.surah_id)))
+                    : [];
+
+        if (targetSurahIds.length === 0) return;
+        let cancelled = false;
+
+        const loadEditionForSurahs = async (
+            edition: string,
+            setter: React.Dispatch<React.SetStateAction<Record<string, string>>>
+        ) => {
+            const combined: Record<string, string> = {};
+            const missingSurahIds: number[] = [];
+
+            for (const sId of targetSurahIds) {
+                const cacheKey = `surah:${edition}:${sId}`;
+                const cached = await getTafsirCache<Record<number, string>>(cacheKey);
+                if (cached) {
+                    for (const [vNum, text] of Object.entries(cached)) {
+                        if (typeof text === 'string') {
+                            combined[`${sId}:${vNum}`] = text;
+                        }
+                    }
+                } else {
+                    missingSurahIds.push(sId);
+                }
+            }
+
+            if (cancelled) return;
+            setter({ ...combined });
+
+            if (missingSurahIds.length === 0 || !navigator.onLine) return;
+            setExtraEditionLoading(true);
+            try {
+                for (const sId of missingSurahIds) {
+                    if (cancelled) break;
+                    const res = await fetch(`https://api.alquran.cloud/v1/surah/${sId}/${edition}`);
+                    if (!res.ok) continue;
+                    const json = await res.json();
+                    const ayahs = json?.data?.ayahs;
+                    if (Array.isArray(ayahs) && !cancelled) {
+                        const surahMap: Record<number, string> = {};
+                        for (const a of ayahs) {
+                            if (typeof a.numberInSurah === 'number' && typeof a.text === 'string') {
+                                surahMap[a.numberInSurah] = a.text;
+                                combined[`${sId}:${a.numberInSurah}`] = a.text;
+                            }
+                        }
+                        await setTafsirCache(`surah:${edition}:${sId}`, surahMap);
+                        if (!cancelled) setter({ ...combined });
+                    }
+                }
+            } catch {
+                // Keep default meal gracefully
+            } finally {
+                if (!cancelled) setExtraEditionLoading(false);
+            }
+        };
+
+        if (prefs.mealEdition !== 'tr.diyanet') {
+            setAltMealMap({});
+            loadEditionForSurahs(prefs.mealEdition, setAltMealMap);
+        } else {
+            setAltMealMap({});
+        }
+
+        if (prefs.showTransliteration) {
+            setTranslitMap({});
+            loadEditionForSurahs('tr.transliteration', setTranslitMap);
+        } else {
+            setTranslitMap({});
+        }
+
+        return () => {
+            cancelled = true;
+        };
+    }, [view, selectedSurahData?.id, activeMushafPage, mushafPageVerses.length, prefs.mealEdition, prefs.showTransliteration]);
+
+    useEffect(() => {
+        if (tafsirVerse) {
+            fetchTafsir(tafsirVerse, tafsirVerse.surah_id);
         }
     }, [tafsirSource]);
 
@@ -334,13 +658,19 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         setView(exists ? 'list' : 'download');
     };
 
-    const loadSurahContent = async (id: number) => {
+    const loadSurahContent = async (id: number, targetVerse: number | null = null) => {
         try {
             const surah = await getSurahFromDB(id);
             if (surah) {
                 setSelectedSurahData(surah);
+                setRangeStart('1');
+                setRangeEnd(String(Math.min(5, surah.verse_count)));
                 setView('reader');
                 recordReadingActivity('quran');
+                if (targetVerse !== null || !lastPosition) {
+                    const savedPos = saveLastQuranPosition(surah.id, targetVerse || 1, surah.name);
+                    setLastPosition(savedPos);
+                }
                 if (autoStartMemo) setIsMemoMode(true);
             } else {
                 setView('download');
@@ -350,33 +680,63 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         }
     };
 
+    const openMushafPage = async (pageNumber: number) => {
+        const safePage = Math.max(1, Math.min(604, Math.floor(pageNumber)));
+        const data = await getMushafPageFromDB(safePage);
+        if (data && isMountedRef.current) {
+            setPlayingVerse(null);
+            setActiveRangeQueue(null);
+            setActiveMushafPage(data.page);
+            setMushafPageVerses(data.verses);
+            setPageJumpDraft(String(data.page));
+            setView('page_reader');
+            recordReadingActivity('quran');
+            if (data.verses[0]) {
+                const first = data.verses[0];
+                const savedPos = saveLastQuranPosition(first.surah_id, first.verse_number, first.surahName);
+                setLastPosition(savedPos);
+            }
+            requestAnimationFrame(() => {
+                mushafScrollRef.current?.scrollTo({ top: 0 });
+            });
+        }
+    };
+
+    const updatePrefs = (patch: Partial<QuranReaderPrefs>) => {
+        const next = saveReaderPrefs({ ...prefs, ...patch });
+        setPrefs(next);
+    };
+
     const fetchTafsir = async (verse: Verse, surahId: number) => {
         tafsirAbortRef.current?.abort();
+        const edition = tafsirSource === 'elmalili' ? 'tr.yazir' : 'tr.diyanet';
+        const cacheKey = `tafsir:${edition}:${surahId}:${verse.verse_number}`;
+
+        setTafsirLoading(true);
+        setTafsirContent(null);
+
+        const cachedText = await getTafsirCache<string>(cacheKey);
+        if (cachedText && isMountedRef.current) {
+            setTafsirContent(cachedText);
+            setTafsirLoading(false);
+            return;
+        }
+
         const controller = new AbortController();
         tafsirAbortRef.current = controller;
         const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-        setTafsirLoading(true);
-        setTafsirContent(null);
         try {
-            const edition = tafsirSource === 'elmalili' ? 'tr.yazir' : 'tr.diyanet';
             const url = `https://api.alquran.cloud/v1/ayah/${surahId}:${verse.verse_number}/${edition}`;
             const response = await fetch(url, { signal: controller.signal });
             if (!response.ok) throw new Error("Veri alınamadı");
             const json = await response.json();
             if (!isMountedRef.current || controller.signal.aborted) return;
 
-            if (
-                json &&
-                typeof json === 'object' &&
-                !Array.isArray(json) &&
-                json.data &&
-                typeof json.data === 'object' &&
-                !Array.isArray(json.data) &&
-                typeof json.data.text === 'string' &&
-                json.data.text.trim()
-            ) {
-                setTafsirContent(json.data.text);
+            const fetchedText = json?.data?.text;
+            if (typeof fetchedText === 'string' && fetchedText.trim()) {
+                setTafsirContent(fetchedText);
+                await setTafsirCache(cacheKey, fetchedText);
             } else {
                 setTafsirContent("Bu kaynak için metin bulunamadı.");
             }
@@ -394,11 +754,10 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         }
     };
 
-    const openTafsirModal = (verse: Verse) => {
+    const openTafsirModal = (verse: Verse, surahId: number, surahName: string) => {
         setTafsirVerse(verse);
-        if (selectedSurahData) {
-            fetchTafsir(verse, selectedSurahData.id);
-        }
+        setTafsirSurahName(surahName);
+        fetchTafsir(verse, surahId);
     };
 
     const fetchQuranJsonWithRetry = async (
@@ -522,12 +881,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             let totalAyahCount = 0;
             const processedData: Surah[] = arabicSurahs.map((surah: any, index: number) => {
                 const trSurah = turkishSurahs[index];
-                if (
-                    !surah ||
-                    !trSurah ||
-                    typeof surah.number !== 'number' ||
-                    surah.number !== trSurah.number
-                ) {
+                if (!surah || !trSurah || typeof surah.number !== 'number' || surah.number !== trSurah.number) {
                     throw new Error("Sure sırası veya numarası eşleşmiyor.");
                 }
 
@@ -622,14 +976,13 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
     const handleCopyVerse = async (verse: Verse, surahName: string) => {
         const juzNo = getJuzNumberForAyah(verse.surah_id, verse.verse_number);
-        const text = `"${verse.turkish}"\n\n${surahName} Suresi, ${verse.verse_number}. Ayet (${juzNo}. Cüz)`;
-        try {
-            await navigator.clipboard.writeText(text);
+        const mealText = altMealMap[`${verse.surah_id}:${verse.verse_number}`] || verse.turkish;
+        const text = `"${mealText}"\n\n${surahName} Suresi, ${verse.verse_number}. Ayet (${juzNo}. Cüz)`;
+        const ok = await copyTextToClipboard(text);
+        if (ok) {
             setCopiedVerseId(verse.id);
             setTimeout(() => setCopiedVerseId(null), 1600);
             if (vibrationEnabled && navigator.vibrate) navigator.vibrate(25);
-        } catch {
-            // Clipboard permission denied or unavailable
         }
     };
 
@@ -643,41 +996,97 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         if (vibrationEnabled && navigator.vibrate) navigator.vibrate(15);
     };
 
-    const triggerShare = async (title: string, text: string) => {
+    const triggerShare = async (
+        title: string,
+        text: string,
+        opts?: { arabic?: string; subtitle?: string }
+    ) => {
         if (vibrationEnabled && navigator.vibrate) navigator.vibrate(20);
-        try {
-            await Share.share({
-                title,
-                text,
-                dialogTitle: title,
-            });
-            return;
-        } catch (err: any) {
-            const msg = String(err?.message || err || '').toLowerCase();
-            if (msg.includes('cancel') || msg.includes('abort')) {
-                return;
-            }
-        }
-        try {
-            await navigator.clipboard.writeText(text);
+        const res = await shareOrCopyText({
+            title,
+            text,
+            arabic: opts?.arabic,
+            subtitle: opts?.subtitle,
+        });
+        if (res === 'copied') {
             setShareFeedback('Paylaşım metni panoya kopyalandı');
             setTimeout(() => setShareFeedback(null), 2200);
-        } catch {
+        } else if (res === 'failed') {
             setShareFeedback('Paylaşım başlatılamadı');
             setTimeout(() => setShareFeedback(null), 2200);
         }
     };
 
-    const handleShareVerse = (verse: Verse, surahData: Surah) => {
-        const juzNo = getJuzNumberForAyah(surahData.id, verse.verse_number);
-        const title = `${surahData.name} Suresi, ${verse.verse_number}. Ayet`;
+    const handleShareVerse = (verse: Verse, surahName: string) => {
+        const juzNo = getJuzNumberForAyah(verse.surah_id, verse.verse_number);
+        const mealText = altMealMap[`${verse.surah_id}:${verse.verse_number}`] || verse.turkish;
+        const title = `${surahName} Suresi, ${verse.verse_number}. Ayet`;
         const parts = [
             verse.arabic ? verse.arabic : null,
-            `"${verse.turkish}"`,
-            `${surahData.name} Suresi · ${verse.verse_number}. Ayet · ${juzNo}. Cüz`,
+            `"${mealText}"`,
+            `${surahName} Suresi · ${verse.verse_number}. Ayet · ${juzNo}. Cüz`,
             '— Mümin Rehberi',
         ].filter(Boolean);
-        triggerShare(title, parts.join('\n\n'));
+        triggerShare(title, parts.join('\n\n'), {
+            arabic: verse.arabic,
+            subtitle: `${surahName} Suresi · ${juzNo}. Cüz`,
+        });
+    };
+
+    const handleSendVerseToCard = (verse: Verse, surahName: string) => {
+        const mealText = altMealMap[`${verse.surah_id}:${verse.verse_number}`] || verse.turkish;
+        try {
+            localStorage.setItem(
+                'greeting_card_draft_v1',
+                JSON.stringify({
+                    title: `${surahName} Suresi · ${verse.verse_number}. Ayet`,
+                    message: `"${mealText}"`,
+                    arabic: verse.arabic || '',
+                    theme: 'cuma',
+                })
+            );
+        } catch {
+            // Ignore storage errors
+        }
+        setActiveTab(AppTab.GREETING_CARDS);
+    };
+
+    const handleToggleBookmark = (verse: Verse, surahName: string) => {
+        const next = toggleQuranBookmark({
+            surahId: verse.surah_id,
+            verseNumber: verse.verse_number,
+            surahName,
+            arabic: verse.arabic,
+            turkish: verse.turkish,
+        });
+        setBookmarks(next);
+        const pos = saveLastQuranPosition(verse.surah_id, verse.verse_number, surahName);
+        setLastPosition(pos);
+        if (vibrationEnabled && navigator.vibrate) navigator.vibrate(20);
+    };
+
+    const handleOpenNoteModal = (verse: Verse, surahName: string) => {
+        const existing = bookmarks.find((b) => b.key === `${verse.surah_id}:${verse.verse_number}`);
+        setNoteDraft(existing?.note || '');
+        setNoteTarget({ surahId: verse.surah_id, verse, surahName });
+    };
+
+    const handleSaveNote = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!noteTarget) return;
+        const next = upsertQuranBookmarkNote(
+            {
+                surahId: noteTarget.surahId,
+                verseNumber: noteTarget.verse.verse_number,
+                surahName: noteTarget.surahName,
+                arabic: noteTarget.verse.arabic,
+                turkish: noteTarget.verse.turkish,
+            },
+            noteDraft
+        );
+        setBookmarks(next);
+        setNoteTarget(null);
+        if (vibrationEnabled && navigator.vibrate) navigator.vibrate(20);
     };
 
     const handleShareReadingInfo = (surahData: Surah) => {
@@ -691,7 +1100,10 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             `Hatim İlerlemem: ${hatim.totalPagesRead}/${TOTAL_QURAN_PAGES} Sayfa (%${overallPct})`,
             '— Mümin Rehberi',
         ].filter(Boolean);
-        triggerShare(title, lines.join('\n\n'));
+        triggerShare(title, lines.join('\n\n'), {
+            arabic: openingVerse?.arabic,
+            subtitle: `${surahData.name} Suresi · ${juzLabel}`,
+        });
     };
 
     const adjustHatimPages = (delta: number, surahId?: number) => {
@@ -706,7 +1118,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         });
         setHatim(updated);
         if (actualDelta > 0) {
-            recordReadingActivity('quran');
+            recordReadingActivity('quran', actualDelta);
         }
         if (vibrationEnabled && navigator.vibrate) {
             navigator.vibrate(actualDelta > 0 ? 25 : 15);
@@ -752,6 +1164,13 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         setShowHatimSheet(false);
         if (vibrationEnabled && navigator.vibrate) navigator.vibrate(20);
     };
+
+    const bookmarkKeysSet = useMemo(() => new Set(bookmarks.map((b) => b.key)), [bookmarks]);
+    const bookmarkByKey = useMemo(() => {
+        const m = new Map<string, QuranBookmark>();
+        for (const b of bookmarks) m.set(b.key, b);
+        return m;
+    }, [bookmarks]);
 
     if (view === 'loading') {
         return (
@@ -847,6 +1266,546 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
         );
     }
 
+    // Shared Verse Card Renderer for Surah Reader & 604-Page Mushaf Reader
+    const renderVerseArticle = (
+        verse: Verse,
+        surahId: number,
+        surahName: string,
+        modeStyles: ReadingThemeTokens,
+        useSurahAltMeal: boolean
+    ) => {
+        const isPlayingThis = playingVerse?.id === verse.id;
+        const isCopied = copiedVerseId === verse.id;
+        const juzNo = getJuzNumberForAyah(surahId, verse.verse_number);
+        const pageNo = getMushafPageForAyah(surahId, verse.verse_number);
+        const sajdaInfo = isSajdaVerse(surahId, verse.verse_number);
+        const bKey = `${surahId}:${verse.verse_number}`;
+        const isBookmarked = bookmarkKeysSet.has(bKey);
+        const savedNote = bookmarkByKey.get(bKey)?.note;
+        const displayedMeal = (useSurahAltMeal && altMealMap[bKey]) || verse.turkish;
+        const translitText = useSurahAltMeal ? translitMap[bKey] : undefined;
+
+        return (
+            <article
+                key={`${surahId}-${verse.verse_number}-${verse.id}`}
+                id={`verse-item-${surahId}-${verse.verse_number}`}
+                className={`py-6 transition-colors ${isPlayingThis ? `${modeStyles.activeHighlight} -mx-5 px-5` : ''}`}
+            >
+                <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
+                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <span className={`font-mono text-xs font-medium tabular-nums whitespace-nowrap ${modeStyles.accentText}`}>
+                            {view === 'page_reader' ? `${surahName} ${verse.verse_number}` : `${surahId}:${verse.verse_number}`} · {juzNo}. Cüz · Syf {pageNo}
+                        </span>
+
+                        {sajdaInfo && (
+                            <span className="px-2 py-0.5 rounded-[6px] bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                                Secde ({sajdaInfo.obligatory ? 'Vacip' : 'Müstehab'})
+                            </span>
+                        )}
+
+                        {isMemoMode && (
+                            <button
+                                type="button"
+                                onClick={() => togglePlayVerse(verse.id)}
+                                className={`min-h-[36px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                    isPlayingThis
+                                        ? 'bg-rose-500/15 text-rose-500'
+                                        : `${modeStyles.card} border ${modeStyles.cardBorder} ${modeStyles.title}`
+                                }`}
+                            >
+                                <AppIcon icon={isPlayingThis ? StopCircle : PlayCircle} size={15} />
+                                <span>
+                                    {isPlayingThis
+                                        ? (playingVerse.maxLoop === 0 ? '∞' : `${playingVerse.currentLoop}/${playingVerse.maxLoop}`)
+                                        : 'Dinle'}
+                                </span>
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => handleToggleBookmark(verse, surahName)}
+                            aria-label={isBookmarked ? 'Yer imini kaldır' : 'Yer imine ekle'}
+                            className={`min-w-[38px] min-h-[38px] rounded-[8px] flex items-center justify-center transition-colors ${
+                                isBookmarked ? modeStyles.accentText : modeStyles.iconBtn
+                            }`}
+                        >
+                            <AppIcon icon={Bookmark} size={15} className={isBookmarked ? 'fill-current' : ''} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleOpenNoteModal(verse, surahName)}
+                            aria-label="Not ekle"
+                            className={`min-w-[38px] min-h-[38px] rounded-[8px] flex items-center justify-center transition-colors ${
+                                savedNote ? modeStyles.accentText : modeStyles.iconBtn
+                            }`}
+                        >
+                            <AppIcon icon={PenLine} size={15} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => openTafsirModal(verse, surahId, surahName)}
+                            className={`min-h-[38px] px-2 rounded-[8px] text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${modeStyles.iconBtn}`}
+                        >
+                            <AppIcon icon={BookOpen} size={14} />
+                            <span>Mealler</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleSendVerseToCard(verse, surahName)}
+                            aria-label="Kart olarak tasarla"
+                            className={`min-w-[38px] min-h-[38px] rounded-[8px] flex items-center justify-center transition-colors ${modeStyles.iconBtn}`}
+                        >
+                            <AppIcon icon={ImageIcon} size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleShareVerse(verse, surahName)}
+                            aria-label="Ayeti paylaş"
+                            className={`min-w-[38px] min-h-[38px] rounded-[8px] flex items-center justify-center transition-colors ${modeStyles.iconBtn}`}
+                        >
+                            <AppIcon icon={Share2} size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleCopyVerse(verse, surahName)}
+                            aria-label="Ayeti kopyala"
+                            className={`min-w-[38px] min-h-[38px] rounded-[8px] flex items-center justify-center transition-colors ${modeStyles.iconBtn}`}
+                        >
+                            <AppIcon icon={isCopied ? Check : Copy} size={14} className={isCopied ? modeStyles.accentText : ''} />
+                        </button>
+                    </div>
+                </div>
+
+                {/* Arabic Calligraphy */}
+                {verse.arabic && prefs.displayMode !== 'meal' && (
+                    <p
+                        dir="rtl"
+                        className={`text-right font-arabic ${ARABIC_FONT_SCALE[prefs.arabicSize] || ARABIC_FONT_SCALE[3]} mb-4 transition-all duration-200 ${modeStyles.arabic} ${
+                            isMemoMode && blurArabic ? 'blur-md opacity-25 hover:blur-0 hover:opacity-100 select-none' : ''
+                        }`}
+                    >
+                        {prefs.showTajweed
+                            ? renderArabicWithTajweed(verse.arabic, readingMode === 'night')
+                            : verse.arabic}
+                        <span className={`inline-flex items-center justify-center mx-1.5 align-middle text-2xl ${modeStyles.badgeBorder}`}>
+                            ﴿<span className={`text-xs font-mono mx-0.5 tabular-nums ${modeStyles.title}`}>{verse.verse_number}</span>﴾
+                        </span>
+                    </p>
+                )}
+
+                {/* Transliteration */}
+                {prefs.showTransliteration && translitText && prefs.displayMode !== 'arabic' && (
+                    <p className={`text-xs italic leading-relaxed mb-3 ${modeStyles.muted}`}>
+                        {translitText}
+                    </p>
+                )}
+
+                {/* Turkish Meal */}
+                {prefs.displayMode !== 'arabic' && (
+                    <p
+                        className={`${TURKISH_FONT_SCALE[prefs.turkishSize] || TURKISH_FONT_SCALE[3]} transition-all duration-200 ${modeStyles.meal} ${
+                            isMemoMode && blurTurkish ? 'blur-md opacity-25 hover:blur-0 hover:opacity-100 select-none' : ''
+                        }`}
+                    >
+                        {displayedMeal}
+                    </p>
+                )}
+
+                {/* Personal Note Preview */}
+                {savedNote && (
+                    <div className={`mt-3 p-3 rounded-[8px] border text-xs leading-relaxed ${modeStyles.sheetInset} ${modeStyles.title}`}>
+                        <span className={`font-semibold block mb-0.5 ${modeStyles.accentText}`}>Kişisel Notum</span>
+                        {savedNote}
+                    </div>
+                )}
+            </article>
+        );
+    };
+
+    const renderReaderControlsSheet = (modeStyles: ReadingThemeTokens) => (
+        <PortalSheet
+            isOpen={showReaderControls}
+            onClose={() => setShowReaderControls(false)}
+            maxWidthClass="max-w-[480px] sm:max-w-[540px]"
+            heightClass="max-h-[min(86dvh,calc(var(--vvh,100dvh)-16px))]"
+            sheetClassName={`px-5 pt-3 pb-5 border-t arch-soft-shadow ${modeStyles.sheetBg}`}
+            ariaLabel="Okuma ve Görünüm Ayarları"
+        >
+            <div className="w-10 h-1 bg-slate-400/50 rounded-full mx-auto mb-3 shrink-0" />
+            <div className="flex items-center justify-between mb-4 shrink-0">
+                <h3 className={`font-display text-lg font-medium ${modeStyles.title}`}>Görünüm ve Tipografi</h3>
+                <button
+                    type="button"
+                    onClick={() => setShowReaderControls(false)}
+                    aria-label="Kapat"
+                    className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center border ${modeStyles.sheetInset} ${modeStyles.title}`}
+                >
+                    <AppIcon icon={X} sizeName="md" />
+                </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-4 pb-4">
+                {/* Görünüm Modu */}
+                <div className="space-y-1.5">
+                    <span className={`text-xs font-semibold block ${modeStyles.muted}`}>Görünüm Biçimi</span>
+                    <div className={`p-1 rounded-[10px] border grid grid-cols-3 gap-1 ${modeStyles.toolbarTrack}`}>
+                        {([
+                            { id: 'both', label: 'Arapça + Meal' },
+                            { id: 'arabic', label: 'Sadece Mushaf' },
+                            { id: 'meal', label: 'Sadece Meal' },
+                        ] as const).map((item) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => updatePrefs({ displayMode: item.id })}
+                                className={`min-h-[40px] rounded-[8px] text-xs font-semibold transition-colors ${
+                                    prefs.displayMode === item.id ? modeStyles.toolbarActive : modeStyles.toolbarInactive
+                                }`}
+                            >
+                                {item.label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                {/* Font Size Controls */}
+                <div className="grid grid-cols-2 gap-3">
+                    <div className={`p-3 rounded-[10px] border ${modeStyles.sheetInset} space-y-2`}>
+                        <span className={`text-xs font-semibold block ${modeStyles.muted}`}>Arapça Boyutu</span>
+                        <div className="flex items-center justify-between gap-2">
+                            <button
+                                type="button"
+                                onClick={() => updatePrefs({ arabicSize: Math.max(1, prefs.arabicSize - 1) })}
+                                className={`min-w-[40px] min-h-[40px] rounded-[8px] border flex items-center justify-center ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                            >
+                                <Minus size={14} />
+                            </button>
+                            <span className={`font-mono text-sm font-semibold ${modeStyles.title}`}>{prefs.arabicSize}/5</span>
+                            <button
+                                type="button"
+                                onClick={() => updatePrefs({ arabicSize: Math.min(5, prefs.arabicSize + 1) })}
+                                className={`min-w-[40px] min-h-[40px] rounded-[8px] border flex items-center justify-center ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                            >
+                                <Plus size={14} />
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className={`p-3 rounded-[10px] border ${modeStyles.sheetInset} space-y-2`}>
+                        <span className={`text-xs font-semibold block ${modeStyles.muted}`}>Meal Boyutu</span>
+                        <div className="flex items-center justify-between gap-2">
+                            <button
+                                type="button"
+                                onClick={() => updatePrefs({ turkishSize: Math.max(1, prefs.turkishSize - 1) })}
+                                className={`min-w-[40px] min-h-[40px] rounded-[8px] border flex items-center justify-center ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                            >
+                                <Minus size={14} />
+                            </button>
+                            <span className={`font-mono text-sm font-semibold ${modeStyles.title}`}>{prefs.turkishSize}/5</span>
+                            <button
+                                type="button"
+                                onClick={() => updatePrefs({ turkishSize: Math.min(5, prefs.turkishSize + 1) })}
+                                className={`min-w-[40px] min-h-[40px] rounded-[8px] border flex items-center justify-center ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                            >
+                                <Plus size={14} />
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Meal Edition */}
+                <div className="space-y-1.5">
+                    <span className={`text-xs font-semibold block ${modeStyles.muted}`}>Meal Kaynağı</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                        {(['tr.diyanet', 'tr.yazir', 'tr.ates'] as QuranMealEdition[]).map((ed) => (
+                            <button
+                                key={ed}
+                                type="button"
+                                onClick={() => updatePrefs({ mealEdition: ed })}
+                                className={`min-h-[44px] px-2 rounded-[8px] text-[11px] font-semibold border transition-colors ${
+                                    prefs.mealEdition === ed
+                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                        : `${modeStyles.sheetInset} ${modeStyles.title}`
+                                }`}
+                            >
+                                {MEAL_EDITION_LABELS[ed]}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                {/* Extra Toggles */}
+                <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                        type="button"
+                        onClick={() => updatePrefs({ showTransliteration: !prefs.showTransliteration })}
+                        className={`min-h-[46px] px-3 rounded-[9px] border text-xs font-semibold transition-colors ${
+                            prefs.showTransliteration
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : `${modeStyles.sheetInset} ${modeStyles.title}`
+                        }`}
+                    >
+                        Türkçe Okunuş {prefs.showTransliteration ? '(Açık)' : '(Kapalı)'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => updatePrefs({ showTajweed: !prefs.showTajweed })}
+                        className={`min-h-[46px] px-3 rounded-[9px] border text-xs font-semibold transition-colors ${
+                            prefs.showTajweed
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : `${modeStyles.sheetInset} ${modeStyles.title}`
+                        }`}
+                    >
+                        Tecvid Vurgusu {prefs.showTajweed ? '(Açık)' : '(Kapalı)'}
+                    </button>
+                </div>
+            </div>
+        </PortalSheet>
+    );
+
+    const renderNoteDialog = (modeStyles: ReadingThemeTokens) => (
+        <PortalDialog
+            isOpen={Boolean(noteTarget)}
+            onClose={() => setNoteTarget(null)}
+            maxWidthClass="max-w-[360px] sm:max-w-[420px]"
+            panelClassName={`rounded-[14px] p-5 border arch-soft-shadow ${modeStyles.sheetBg}`}
+            ariaLabel="Ayet Notu"
+        >
+            {noteTarget && (
+                <form onSubmit={handleSaveNote} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                        <div>
+                            <h3 className={`font-display text-lg font-medium ${modeStyles.title}`}>Ayet Notu</h3>
+                            <p className={`text-xs ${modeStyles.muted}`}>
+                                {noteTarget.surahName} Suresi · {noteTarget.verse.verse_number}. Ayet
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setNoteTarget(null)}
+                            className={`min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center ${modeStyles.iconBtn}`}
+                        >
+                            <AppIcon icon={X} size={18} />
+                        </button>
+                    </div>
+                    <textarea
+                        rows={4}
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        placeholder="Bu ayetle ilgili tefekkür veya ders notunuzu yazın..."
+                        className={`w-full p-3 rounded-[10px] border text-sm outline-none focus:border-emerald-600 ${modeStyles.sheetInset} ${modeStyles.title}`}
+                    />
+                    <button
+                        type="submit"
+                        className="w-full min-h-[44px] rounded-[9px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                        Notu Kaydet
+                    </button>
+                </form>
+            )}
+        </PortalDialog>
+    );
+
+    const renderTafsirSheet = (modeStyles: ReadingThemeTokens) => (
+        <PortalSheet
+            isOpen={Boolean(tafsirVerse)}
+            onClose={closeTafsirModal}
+            maxWidthClass="max-w-[480px] sm:max-w-[600px]"
+            heightClass="h-[min(84dvh,calc(var(--vvh,100dvh)-16px))]"
+            sheetClassName={`px-5 pt-3 pb-4 border-t arch-soft-shadow ${modeStyles.sheetBg}`}
+            ariaLabel="Karşılaştırmalı Meal"
+        >
+            {tafsirVerse && (
+                <>
+                    <div className="w-10 h-1 bg-slate-400/50 rounded-full mx-auto mb-3 shrink-0" />
+
+                    <div className="flex justify-between items-start mb-4 shrink-0 gap-2">
+                        <div className="min-w-0">
+                            <h3 className={`font-display text-xl font-medium ${modeStyles.title}`}>
+                                Karşılaştırmalı Meal
+                            </h3>
+                            <p className={`text-xs mt-0.5 truncate ${modeStyles.muted}`}>
+                                {tafsirSurahName} Suresi · {tafsirVerse.verse_number}. Ayet
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={closeTafsirModal}
+                            aria-label="Kapat"
+                            className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center border shrink-0 ${modeStyles.sheetInset} ${modeStyles.title}`}
+                        >
+                            <AppIcon icon={X} sizeName="md" />
+                        </button>
+                    </div>
+
+                    <div className={`p-1 rounded-[8px] border flex gap-1 mb-4 shrink-0 ${modeStyles.toolbarTrack}`}>
+                        <button
+                            type="button"
+                            onClick={() => setTafsirSource('elmalili')}
+                            className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
+                                tafsirSource === 'elmalili' ? modeStyles.toolbarActive : modeStyles.toolbarInactive
+                            }`}
+                        >
+                            Elmalılı Hamdi Yazır Meali
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setTafsirSource('diyanet')}
+                            className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
+                                tafsirSource === 'diyanet' ? modeStyles.toolbarActive : modeStyles.toolbarInactive
+                            }`}
+                        >
+                            Diyanet İşleri Meali
+                        </button>
+                    </div>
+
+                    <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-6">
+                        {tafsirLoading ? (
+                            <div className={`flex flex-col items-center justify-center py-16 ${modeStyles.muted}`}>
+                                <AppIcon icon={Loader2} className="animate-spin mb-2.5 text-emerald-600" sizeName="lg" />
+                                <p className="text-xs font-medium">Kaynak yükleniyor</p>
+                            </div>
+                        ) : (
+                            <div className={`p-5 rounded-[10px] border ${modeStyles.sheetInset}`}>
+                                <p className={`whitespace-pre-wrap leading-[1.85] text-[15px] ${modeStyles.meal}`}>
+                                    {tafsirContent}
+                                </p>
+                            </div>
+                        )}
+                    </div>
+                </>
+            )}
+        </PortalSheet>
+    );
+
+    if (view === 'page_reader') {
+        const modeStyles = READING_MODES[readingMode];
+        return (
+            <div className={`h-full flex flex-col overflow-hidden transition-colors duration-200 ${modeStyles.canvas}`}>
+                <div
+                    className={`flex items-center justify-between px-3 backdrop-blur-md border-b shrink-0 z-50 sticky top-0 ${modeStyles.header}`}
+                    style={{ paddingTop: "calc(max(var(--sat, 0px), 10px))", paddingBottom: "10px" }}
+                >
+                    <button
+                        onClick={() => {
+                            setView('list');
+                            setPlayingVerse(null);
+                            setActiveRangeQueue(null);
+                            notifyAdTransitionOpportunity();
+                        }}
+                        aria-label="Listeye dön"
+                        className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center ${modeStyles.iconBtn}`}
+                    >
+                        <AppIcon icon={ChevronLeft} sizeName="md" />
+                    </button>
+                    <div className="text-center flex-1 px-2">
+                        <h2 className={`font-display text-lg font-medium leading-tight ${modeStyles.title}`}>
+                            Mushaf · Sayfa {activeMushafPage}
+                        </h2>
+                        <span className={`text-xs font-mono tabular-nums ${modeStyles.muted}`}>
+                            604 Sayfa · {getCurrentJuzNumber(activeMushafPage)}. Cüz
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setShowReaderControls(true)}
+                        aria-label="Görünüm ve yazı boyutu"
+                        className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center ${modeStyles.iconBtn}`}
+                    >
+                        <AppIcon icon={Type} size={18} />
+                    </button>
+                </div>
+
+                <AnimatePresence>
+                    {shareFeedback && (
+                        <motion.div
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -8 }}
+                            className="fixed left-1/2 -translate-x-1/2 z-[160] max-w-[calc(100vw-32px)] truncate px-4 py-2 rounded-[10px] bg-emerald-700 text-white text-xs font-semibold shadow-lg whitespace-nowrap"
+                            style={{ top: "calc(max(var(--sat, 0px), 10px) + 58px)" }}
+                        >
+                            {shareFeedback}
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+
+                <div ref={mushafScrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-24 px-5">
+                    <div className="pt-3 pb-1">
+                        <div className={`p-1 rounded-[10px] border grid grid-cols-3 gap-1 ${modeStyles.toolbarTrack}`}>
+                            {([
+                                { key: 'daylight', label: 'Günışığı', Icon: Sun },
+                                { key: 'sepia', label: 'Sepia', Icon: Feather },
+                                { key: 'night', label: 'Gece', Icon: Moon },
+                            ] as const).map(({ key, label, Icon }) => (
+                                <button
+                                    key={key}
+                                    type="button"
+                                    onClick={() => handleChangeReadingMode(key)}
+                                    className={`min-h-[36px] px-2 rounded-[8px] text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                                        readingMode === key ? modeStyles.toolbarActive : modeStyles.toolbarInactive
+                                    }`}
+                                >
+                                    <AppIcon icon={Icon} size={13} />
+                                    <span>{label}</span>
+                                </button>
+                            ))}
+                        </div>
+                        {extraEditionLoading && (
+                            <p className={`text-[11px] mt-1.5 text-center ${modeStyles.muted}`}>
+                                Seçili meal / okunuş verisi hazırlanıyor...
+                            </p>
+                        )}
+                    </div>
+
+                    <div className={`divide-y ${modeStyles.divider}`}>
+                        {mushafPageVerses.map((v) => renderVerseArticle(v, v.surah_id, v.surahName, modeStyles, true))}
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-4 pb-6">
+                        <button
+                            type="button"
+                            disabled={activeMushafPage <= 1}
+                            onClick={() => openMushafPage(activeMushafPage - 1)}
+                            className={`flex-1 min-h-[44px] rounded-[9px] border text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                        >
+                            <ChevronLeft size={15} />
+                            <span>Önceki Sayfa</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                adjustHatimPages(1);
+                                setShareFeedback('1 sayfa hatme eklendi');
+                                setTimeout(() => setShareFeedback(null), 1800);
+                            }}
+                            className="min-h-[44px] px-3.5 rounded-[9px] bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1"
+                        >
+                            <Check size={14} />
+                            <span>Okudum (+1)</span>
+                        </button>
+                        <button
+                            type="button"
+                            disabled={activeMushafPage >= 604}
+                            onClick={() => openMushafPage(activeMushafPage + 1)}
+                            className={`flex-1 min-h-[44px] rounded-[9px] border text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                        >
+                            <span>Sonraki Sayfa</span>
+                            <ChevronRight size={15} />
+                        </button>
+                    </div>
+                </div>
+
+                {renderReaderControlsSheet(modeStyles)}
+                {renderNoteDialog(modeStyles)}
+                {renderTafsirSheet(modeStyles)}
+            </div>
+        );
+    }
+
     if (view === 'reader' && selectedSurahData) {
         const modeStyles = READING_MODES[readingMode];
         const juzRangeLabel = getSurahJuzRangeLabel(selectedSurahData);
@@ -858,12 +1817,13 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     className={`flex items-center justify-between px-3 backdrop-blur-md border-b shrink-0 z-50 sticky top-0 transition-colors duration-200 ${modeStyles.header}`}
                     style={{ paddingTop: "calc(max(var(--sat, 0px), 10px))", paddingBottom: "10px" }}
                 >
-                    <div className="w-[92px] flex items-center justify-start shrink-0">
+                    <div className="w-[124px] flex items-center justify-start shrink-0">
                         <button
                             onClick={() => {
                                 setSelectedSurahId(null);
                                 setView('list');
                                 setPlayingVerse(null);
+                                setActiveRangeQueue(null);
                                 notifyAdTransitionOpportunity();
                             }}
                             aria-label="Sure listesine dön"
@@ -882,26 +1842,32 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                         </span>
                     </div>
 
-                    <div className="w-[92px] flex items-center justify-end gap-1 shrink-0">
+                    <div className="w-[124px] flex items-center justify-end gap-0.5 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => setShowReaderControls(true)}
+                            aria-label="Görünüm ve yazı boyutu"
+                            className={`min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center active:scale-95 transition-all shrink-0 ${modeStyles.iconBtn}`}
+                        >
+                            <AppIcon icon={Type} size={18} />
+                        </button>
                         <button
                             type="button"
                             onClick={() => handleShareReadingInfo(selectedSurahData)}
                             aria-label="Sure ve cüz bilgisini paylaş"
-                            className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center active:scale-95 transition-all shrink-0 ${modeStyles.iconBtn}`}
+                            className={`min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center active:scale-95 transition-all shrink-0 ${modeStyles.iconBtn}`}
                         >
-                            <AppIcon icon={Share2} size={19} />
+                            <AppIcon icon={Share2} size={18} />
                         </button>
                         <button
                             type="button"
                             onClick={() => setIsMemoMode(!isMemoMode)}
                             aria-label="Ezber modu"
-                            className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center active:scale-95 transition-all shrink-0 ${
-                                isMemoMode
-                                    ? 'bg-emerald-600 text-white'
-                                    : modeStyles.iconBtn
+                            className={`min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center active:scale-95 transition-all shrink-0 ${
+                                isMemoMode ? 'bg-emerald-600 text-white' : modeStyles.iconBtn
                             }`}
                         >
-                            <AppIcon icon={Brain} sizeName="md" />
+                            <AppIcon icon={Brain} size={18} />
                         </button>
                     </div>
                 </div>
@@ -922,8 +1888,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 </AnimatePresence>
 
                 {/* Mushaf Scrollable Reading Surface */}
-                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-28">
-                    {/* Okuma Modu (Günışığı / Sepia / Gece) & Paylaşım Çubuğu */}
+                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-32">
                     <div className="px-5 pt-3.5 pb-1">
                         <div className="flex items-center justify-between gap-2">
                             <div
@@ -956,6 +1921,11 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                                 })}
                             </div>
                         </div>
+                        {extraEditionLoading && (
+                            <p className={`text-[11px] mt-1.5 text-center ${modeStyles.muted}`}>
+                                Seçili meal / okunuş verisi hazırlanıyor...
+                            </p>
+                        )}
                     </div>
 
                     {/* Architectural Surah Header Banner */}
@@ -993,100 +1963,9 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
 
                     <div className={`divide-y px-5 ${modeStyles.divider}`}>
                         {selectedSurahData.verses && selectedSurahData.verses.length > 0 ? (
-                            selectedSurahData.verses.map((verse) => {
-                                const isPlayingThis = playingVerse?.id === verse.id;
-                                const isCopied = copiedVerseId === verse.id;
-                                const juzNo = getJuzNumberForAyah(selectedSurahData.id, verse.verse_number);
-
-                                return (
-                                    <article
-                                        key={verse.id}
-                                        className={`py-6 transition-colors ${
-                                            isPlayingThis ? `${modeStyles.activeHighlight} -mx-5 px-5` : ''
-                                        }`}
-                                    >
-                                        {/* Verse Action Bar */}
-                                        <div className="flex items-center justify-between gap-2 mb-5">
-                                            <div className="flex items-center gap-2 min-w-0">
-                                                <span className={`font-mono text-xs font-medium tabular-nums whitespace-nowrap ${modeStyles.accentText}`}>
-                                                    {selectedSurahData.id}:{verse.verse_number} · {juzNo}. Cüz
-                                                </span>
-
-                                                {isMemoMode && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => togglePlayVerse(verse.id)}
-                                                        className={`min-h-[36px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                                                            isPlayingThis
-                                                                ? 'bg-rose-500/15 text-rose-500'
-                                                                : `${modeStyles.card} border ${modeStyles.cardBorder} ${modeStyles.title}`
-                                                        }`}
-                                                    >
-                                                        <AppIcon icon={isPlayingThis ? StopCircle : PlayCircle} size={15} />
-                                                        <span>
-                                                            {isPlayingThis
-                                                                ? (playingVerse.maxLoop === 0 ? '∞' : `${playingVerse.currentLoop}/${playingVerse.maxLoop}`)
-                                                                : 'Dinle'}
-                                                        </span>
-                                                    </button>
-                                                )}
-                                            </div>
-
-                                            <div className="flex items-center gap-1 shrink-0">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => openTafsirModal(verse)}
-                                                    className={`min-h-[40px] px-2.5 rounded-[8px] text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${modeStyles.iconBtn}`}
-                                                >
-                                                    <AppIcon icon={BookOpen} size={14} />
-                                                    <span>Tefsir</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleShareVerse(verse, selectedSurahData)}
-                                                    aria-label="Ayeti paylaş"
-                                                    className={`min-h-[40px] px-2.5 rounded-[8px] text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${modeStyles.iconBtn}`}
-                                                >
-                                                    <AppIcon icon={Share2} size={14} />
-                                                    <span>Paylaş</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleCopyVerse(verse, selectedSurahData.name)}
-                                                    aria-label="Ayeti kopyala"
-                                                    className={`min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center transition-colors ${modeStyles.iconBtn}`}
-                                                >
-                                                    <AppIcon icon={isCopied ? Check : Copy} size={15} className={isCopied ? modeStyles.accentText : ''} />
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        {/* Arabic Calligraphy */}
-                                        {verse.arabic && (
-                                            <p
-                                                dir="rtl"
-                                                className={`text-right font-arabic text-[clamp(1.7rem,5vw,2.35rem)] leading-[2.55] mb-5 transition-all duration-200 ${modeStyles.arabic} ${
-                                                    isMemoMode && blurArabic ? 'blur-md opacity-25 hover:blur-0 hover:opacity-100 select-none' : ''
-                                                }`}
-                                            >
-                                                {verse.arabic}
-                                                <span className={`inline-flex items-center justify-center mx-1.5 align-middle text-2xl ${modeStyles.badgeBorder}`}>
-                                                    ﴿<span className={`text-xs font-mono mx-0.5 tabular-nums ${modeStyles.title}`}>{verse.verse_number}</span>﴾
-                                                </span>
-                                            </p>
-                                        )}
-
-                                        {/* Turkish Meal */}
-                                        <p
-                                            className={`text-[15px] leading-[1.75] transition-all duration-200 ${modeStyles.meal} ${
-                                                isMemoMode && blurTurkish ? 'blur-md opacity-25 hover:blur-0 hover:opacity-100 select-none' : ''
-                                            }`}
-                                        >
-                                            {verse.turkish}
-                                        </p>
-                                    </article>
-                                );
-                            })
+                            selectedSurahData.verses.map((verse) =>
+                                renderVerseArticle(verse, selectedSurahData.id, selectedSurahData.name, modeStyles, true)
+                            )
                         ) : (
                             <div className="flex flex-col items-center justify-center py-16 text-center">
                                 <AppIcon icon={AlertTriangle} sizeName="xl" className="text-gold-500 mb-3" />
@@ -1159,11 +2038,11 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     </div>
 
                     <div className={`text-center py-6 text-xs ${modeStyles.muted}`}>
-                        Diyanet İşleri Başkanlığı Meali
+                        {MEAL_EDITION_LABELS[prefs.mealEdition]}
                     </div>
                 </div>
 
-                {/* Memorization Floating Sheet */}
+                {/* Memorization Floating Sheet with A-B Range Loop, Speed, & Offline Caching */}
                 <AnimatePresence>
                     {isMemoMode && (
                         <motion.div
@@ -1171,57 +2050,69 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                             animate={{ y: 0, opacity: 1 }}
                             exit={{ y: 24, opacity: 0 }}
                             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                            className={`absolute bottom-3 left-3 right-3 rounded-[10px] border p-4 arch-soft-shadow z-30 ${modeStyles.sheetBg}`}
+                            className={`absolute bottom-3 left-3 right-3 rounded-[12px] border p-3.5 arch-soft-shadow z-30 space-y-2.5 ${modeStyles.sheetBg}`}
                         >
-                            <div className={`flex justify-between items-center pb-3 mb-3 border-b ${modeStyles.cardBorder}`}>
+                            <div className={`flex justify-between items-center pb-2 border-b ${modeStyles.cardBorder}`}>
                                 <div className={`flex items-center gap-2 font-medium text-sm ${modeStyles.title}`}>
                                     <AppIcon icon={Brain} sizeName="sm" className={modeStyles.accentText} />
                                     <span>Ezber Çalışma Paneli</span>
                                 </div>
-                                <button
-                                    onClick={() => setIsMemoMode(false)}
-                                    className={`min-w-[36px] min-h-[36px] rounded-[7px] flex items-center justify-center ${modeStyles.iconBtn}`}
-                                >
-                                    <AppIcon icon={X} sizeName="sm" />
-                                </button>
+                                <div className="flex items-center gap-1.5">
+                                    {([0.75, 1, 1.25] as const).map((spd) => (
+                                        <button
+                                            key={spd}
+                                            type="button"
+                                            onClick={() => setMemoSpeed(spd)}
+                                            className={`min-h-[30px] px-2 rounded-[6px] text-[11px] font-mono font-semibold ${
+                                                memoSpeed === spd
+                                                    ? 'bg-emerald-600 text-white'
+                                                    : `${modeStyles.card} ${modeStyles.title} border ${modeStyles.cardBorder}`
+                                            }`}
+                                        >
+                                            {spd}x
+                                        </button>
+                                    ))}
+                                    <button
+                                        onClick={() => setIsMemoMode(false)}
+                                        className={`min-w-[32px] min-h-[32px] rounded-[7px] flex items-center justify-center ${modeStyles.iconBtn}`}
+                                    >
+                                        <AppIcon icon={X} sizeName="sm" />
+                                    </button>
+                                </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2 mb-3">
+                            <div className="grid grid-cols-2 gap-2">
                                 <button
                                     onClick={() => setBlurArabic(!blurArabic)}
-                                    className={`min-h-[44px] flex items-center justify-center gap-2 rounded-[8px] text-xs font-medium border transition-colors ${
-                                        blurArabic
-                                            ? 'bg-emerald-600 text-white border-emerald-600'
-                                            : `${modeStyles.sheetInset} ${modeStyles.title}`
+                                    className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-[8px] text-xs font-medium border transition-colors ${
+                                        blurArabic ? 'bg-emerald-600 text-white border-emerald-600' : `${modeStyles.sheetInset} ${modeStyles.title}`
                                     }`}
                                 >
-                                    <AppIcon icon={blurArabic ? EyeOff : Eye} size={15} />
+                                    <AppIcon icon={blurArabic ? EyeOff : Eye} size={14} />
                                     <span>Arapça Gizle</span>
                                 </button>
                                 <button
                                     onClick={() => setBlurTurkish(!blurTurkish)}
-                                    className={`min-h-[44px] flex items-center justify-center gap-2 rounded-[8px] text-xs font-medium border transition-colors ${
-                                        blurTurkish
-                                            ? 'bg-emerald-600 text-white border-emerald-600'
-                                            : `${modeStyles.sheetInset} ${modeStyles.title}`
+                                    className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-[8px] text-xs font-medium border transition-colors ${
+                                        blurTurkish ? 'bg-emerald-600 text-white border-emerald-600' : `${modeStyles.sheetInset} ${modeStyles.title}`
                                     }`}
                                 >
-                                    <AppIcon icon={blurTurkish ? EyeOff : Eye} size={15} />
+                                    <AppIcon icon={blurTurkish ? EyeOff : Eye} size={14} />
                                     <span>Meali Gizle</span>
                                 </button>
                             </div>
 
-                            <div className={`flex items-center gap-3 p-2 rounded-[8px] border ${modeStyles.sheetInset}`}>
-                                <div className={`flex items-center gap-1.5 pl-2 ${modeStyles.muted}`}>
-                                    <AppIcon icon={Repeat} size={15} />
-                                    <span className="text-xs font-medium">Tekrar</span>
+                            <div className={`flex items-center gap-2 p-1.5 rounded-[8px] border ${modeStyles.sheetInset}`}>
+                                <div className={`flex items-center gap-1 pl-1.5 ${modeStyles.muted}`}>
+                                    <AppIcon icon={Repeat} size={14} />
+                                    <span className="text-[11px] font-medium">Tekrar</span>
                                 </div>
-                                <div className="flex-1 flex gap-1.5">
+                                <div className="flex-1 flex gap-1">
                                     {[1, 3, 10, 0].map(c => (
                                         <button
                                             key={c}
                                             onClick={() => setLoopCount(c)}
-                                            className={`flex-1 min-h-[36px] rounded-[7px] text-xs font-mono font-medium transition-colors ${
+                                            className={`flex-1 min-h-[34px] rounded-[7px] text-xs font-mono font-medium transition-colors ${
                                                 loopCount === c
                                                     ? 'bg-emerald-600 text-white'
                                                     : `${modeStyles.card} ${modeStyles.title} border ${modeStyles.cardBorder}`
@@ -1232,85 +2123,54 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                                     ))}
                                 </div>
                             </div>
+
+                            {/* A-B Range Loop + Offline Audio Cache */}
+                            <div className="flex items-center gap-1.5">
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={selectedSurahData.verse_count}
+                                    value={rangeStart}
+                                    onChange={(e) => setRangeStart(e.target.value)}
+                                    aria-label="Başlangıç ayeti"
+                                    className={`w-14 min-h-[38px] px-2 rounded-[8px] border text-center font-mono text-xs ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                                />
+                                <span className={`text-xs ${modeStyles.muted}`}>–</span>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={selectedSurahData.verse_count}
+                                    value={rangeEnd}
+                                    onChange={(e) => setRangeEnd(e.target.value)}
+                                    aria-label="Bitiş ayeti"
+                                    className={`w-14 min-h-[38px] px-2 rounded-[8px] border text-center font-mono text-xs ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={activeRangeQueue ? () => { setPlayingVerse(null); setActiveRangeQueue(null); } : startRangeMemorization}
+                                    className="flex-1 min-h-[38px] px-2.5 rounded-[8px] bg-emerald-600 text-white text-xs font-semibold flex items-center justify-center gap-1"
+                                >
+                                    <AppIcon icon={activeRangeQueue ? StopCircle : PlayCircle} size={14} />
+                                    <span>{activeRangeQueue ? 'Aralığı Durdur' : 'Aralığı Çal'}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleDownloadOfflineAyahRange}
+                                    disabled={Boolean(offlineAudioProgress)}
+                                    title="Seçili aralığı çevrimdışı indir"
+                                    className={`min-h-[38px] px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1 ${modeStyles.card} ${modeStyles.cardBorder} ${modeStyles.title}`}
+                                >
+                                    <AppIcon icon={Download} size={13} />
+                                    <span>{offlineAudioProgress || 'İndir'}</span>
+                                </button>
+                            </div>
                         </motion.div>
                     )}
                 </AnimatePresence>
 
-                {/* Tafsir / Meal Bottom Sheet */}
-                <PortalSheet
-                    isOpen={Boolean(tafsirVerse)}
-                    onClose={closeTafsirModal}
-                    maxWidthClass="max-w-[480px] sm:max-w-[600px]"
-                    heightClass="h-[min(84dvh,calc(var(--vvh,100dvh)-16px))]"
-                    sheetClassName={`px-5 pt-3 pb-4 border-t arch-soft-shadow ${modeStyles.sheetBg}`}
-                    ariaLabel="Tefsir ve Meal"
-                >
-                    {tafsirVerse && (
-                        <>
-                            <div className="w-10 h-1 bg-slate-400/50 rounded-full mx-auto mb-3 shrink-0" />
-
-                            <div className="flex justify-between items-start mb-4 shrink-0 gap-2">
-                                <div className="min-w-0">
-                                    <h3 className={`font-display text-xl font-medium ${modeStyles.title}`}>
-                                        Tefsir ve Meal
-                                    </h3>
-                                    <p className={`text-xs mt-0.5 truncate ${modeStyles.muted}`}>
-                                        {selectedSurahData?.name} Suresi · {tafsirVerse.verse_number}. Ayet
-                                    </p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={closeTafsirModal}
-                                    aria-label="Kapat"
-                                    className={`min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center border shrink-0 ${modeStyles.sheetInset} ${modeStyles.title}`}
-                                >
-                                    <AppIcon icon={X} sizeName="md" />
-                                </button>
-                            </div>
-
-                            {/* Segmented Source Switcher */}
-                            <div className={`p-1 rounded-[8px] border flex gap-1 mb-4 shrink-0 ${modeStyles.toolbarTrack}`}>
-                                <button
-                                    type="button"
-                                    onClick={() => setTafsirSource('elmalili')}
-                                    className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
-                                        tafsirSource === 'elmalili'
-                                            ? modeStyles.toolbarActive
-                                            : modeStyles.toolbarInactive
-                                    }`}
-                                >
-                                    Elmalılı Hamdi Yazır
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setTafsirSource('diyanet')}
-                                    className={`flex-1 min-h-[40px] rounded-[7px] text-xs font-medium transition-colors ${
-                                        tafsirSource === 'diyanet'
-                                            ? modeStyles.toolbarActive
-                                            : modeStyles.toolbarInactive
-                                    }`}
-                                >
-                                    Diyanet İşleri
-                                </button>
-                            </div>
-
-                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-6">
-                                {tafsirLoading ? (
-                                    <div className={`flex flex-col items-center justify-center py-16 ${modeStyles.muted}`}>
-                                        <AppIcon icon={Loader2} className="animate-spin mb-2.5 text-emerald-600" sizeName="lg" />
-                                        <p className="text-xs font-medium">Kaynak yükleniyor</p>
-                                    </div>
-                                ) : (
-                                    <div className={`p-5 rounded-[10px] border ${modeStyles.sheetInset}`}>
-                                        <p className={`whitespace-pre-wrap leading-[1.85] text-[15px] ${modeStyles.meal}`}>
-                                            {tafsirContent}
-                                        </p>
-                                    </div>
-                                )}
-                            </div>
-                        </>
-                    )}
-                </PortalSheet>
+                {renderReaderControlsSheet(modeStyles)}
+                {renderNoteDialog(modeStyles)}
+                {renderTafsirSheet(modeStyles)}
             </div>
         );
     }
@@ -1362,6 +2222,31 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pt-4 pb-8 space-y-4">
+                {/* Resume Reading Exact Position Card */}
+                {lastPosition && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setScrollToVerseNum(lastPosition.verseNumber);
+                            setSelectedSurahId(lastPosition.surahId);
+                        }}
+                        className="w-full flex items-center justify-between gap-3 p-3.5 rounded-[11px] bg-emerald-600 text-white arch-soft-shadow active:scale-[0.99] transition-transform text-left"
+                    >
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-[8px] bg-white/15 flex items-center justify-center shrink-0">
+                                <AppIcon icon={Bookmark} size={17} />
+                            </div>
+                            <div className="min-w-0">
+                                <span className="text-[11px] text-white/85 block">Kaldığın Yerden Devam Et</span>
+                                <span className="font-display text-sm font-medium block truncate">
+                                    {lastPosition.surahName} · {lastPosition.verseNumber}. Ayet (Syf {lastPosition.page})
+                                </span>
+                            </div>
+                        </div>
+                        <AppIcon icon={ChevronRight} size={18} className="text-white/85 shrink-0" />
+                    </button>
+                )}
+
                 {/* Hatmi İlerleme Card */}
                 <section className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 arch-soft-shadow rounded-[12px] p-4 space-y-3.5">
                     <div className="flex items-start justify-between gap-2">
@@ -1390,7 +2275,6 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                         </button>
                     </div>
 
-                    {/* Overall Hatim Progress Bar */}
                     <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs">
                             <span className="font-medium text-slate-700 dark:text-slate-300">
@@ -1409,16 +2293,11 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                         </div>
                     </div>
 
-                    {/* Daily Goal Progress Bar */}
                     <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium text-slate-700 dark:text-slate-300">
-                                Bugünkü Hedef
-                            </span>
+                            <span className="font-medium text-slate-700 dark:text-slate-300">Bugünkü Hedef</span>
                             <span className={`font-mono font-semibold tabular-nums flex items-center gap-1 ${
-                                isDailyGoalComplete
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-slate-700 dark:text-slate-300'
+                                isDailyGoalComplete ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-700 dark:text-slate-300'
                             }`}>
                                 {isDailyGoalComplete && <AppIcon icon={Check} size={13} />}
                                 <span>
@@ -1431,25 +2310,32 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                         <div className="w-full h-2 bg-warm-200 dark:bg-slate-800 rounded-full overflow-hidden">
                             <div
                                 className={`h-full rounded-full transition-all duration-300 ${
-                                    isDailyGoalComplete
-                                        ? 'bg-emerald-600 dark:bg-emerald-400'
-                                        : 'bg-amber-500 dark:bg-amber-400'
+                                    isDailyGoalComplete ? 'bg-emerald-600 dark:bg-emerald-400' : 'bg-amber-500 dark:bg-amber-400'
                                 }`}
                                 style={{ width: `${dailyGoalPct}%` }}
                             />
                         </div>
                     </div>
 
-                    {/* Quick Logging Controls */}
                     {isHatimComplete ? (
-                        <button
-                            type="button"
-                            onClick={handleStartNewHatim}
-                            className="w-full min-h-[44px] rounded-[9px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
-                        >
-                            <AppIcon icon={Award} size={15} />
-                            <span>Hatim Tamamlandı — Yeni Hatim Başlat</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                                type="button"
+                                onClick={() => adjustHatimPages(hatim.dailyGoalUnit === 'juz' ? -10 : -1)}
+                                aria-label="Sayfa azalt"
+                                className="w-[44px] min-h-[44px] rounded-[8px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+                            >
+                                <AppIcon icon={Minus} size={15} />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleStartNewHatim}
+                                className="flex-1 min-h-[44px] rounded-[9px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
+                            >
+                                <AppIcon icon={Award} size={15} />
+                                <span>Hatim Tamamlandı — Yeni Hatim Başlat</span>
+                            </button>
+                        </div>
                     ) : (
                         <div className="flex items-center gap-1.5 pt-0.5">
                             <button
@@ -1514,70 +2400,235 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     )}
                 </section>
 
-                {/* Search Input */}
-                <div className="relative">
-                    <AppIcon icon={Search} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" sizeName="sm" />
-                    <input
-                        type="text"
-                        enterKeyHint="search"
-                        autoComplete="off"
-                        autoCorrect="off"
-                        placeholder="Sure ara (ör. Yasin, Mülk)..."
-                        value={searchTerm}
-                        onFocus={(e) => {
-                            const t = e.currentTarget;
-                            setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
-                        }}
-                        onChange={(e) => setSearchTerm(e.target.value)}
-                        className="w-full pl-10 pr-10 min-h-[46px] limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 arch-soft-shadow rounded-[10px] text-slate-900 dark:text-slate-100 focus:border-emerald-600 outline-none transition-colors placeholder:text-slate-400 text-sm"
-                    />
-                    {searchTerm && (
+                {/* View Sub-Tabs: Sureler / 604 Sayfa / Yer İmlerim */}
+                <div className="p-1 rounded-[10px] bg-warm-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 grid grid-cols-3 gap-1">
+                    {([
+                        { id: 'surahs', label: 'Sureler' },
+                        { id: 'pages', label: '604 Sayfa' },
+                        { id: 'bookmarks', label: `Yer İmi (${bookmarks.length})` },
+                    ] as const).map((t) => (
                         <button
+                            key={t.id}
                             type="button"
-                            data-keep-keyboard="true"
-                            onClick={() => setSearchTerm("")}
-                            aria-label="Aramayı temizle"
-                            className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[6px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+                            onClick={() => setListTab(t.id)}
+                            className={`min-h-[40px] rounded-[8px] text-xs font-semibold transition-colors ${
+                                listTab === t.id
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'text-slate-600 dark:text-slate-300'
+                            }`}
                         >
-                            <AppIcon icon={X} sizeName="sm" />
-                        </button>
-                    )}
-                </div>
-
-                {/* Editorial Surah Index */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {filteredSurahList.map((surah) => (
-                        <button
-                            key={surah.id}
-                            onClick={() => setSelectedSurahId(surah.id)}
-                            className="w-full flex items-center justify-between px-4 min-h-[60px] limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 arch-soft-shadow rounded-[10px] hover:bg-warm-100/70 dark:hover:bg-slate-800/60 active:bg-warm-100 dark:active:bg-slate-800 transition-colors text-left"
-                        >
-                            <div className="flex items-center gap-3.5 min-w-0">
-                                <span className="w-7 text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                                    {String(surah.id).padStart(3, '0')}
-                                </span>
-                                <div className="min-w-0">
-                                    <span className="font-display text-base font-medium text-slate-900 dark:text-slate-100 block truncate">
-                                        {surah.name}
-                                    </span>
-                                </div>
-                            </div>
-
-                            <div className="flex items-center gap-2.5 shrink-0">
-                                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                    {surah.verse_count} Ayet
-                                </span>
-                                <AppIcon icon={ChevronRight} sizeName="sm" className="text-slate-400" />
-                            </div>
+                            {t.label}
                         </button>
                     ))}
-
-                    {filteredSurahList.length === 0 && (
-                        <div className="md:col-span-2 text-center py-12 text-slate-500 text-sm limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 rounded-[10px]">
-                            Aramanızla eşleşen sure bulunamadı.
-                        </div>
-                    )}
                 </div>
+
+                {listTab === 'pages' ? (
+                    <div className="space-y-3">
+                        <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 rounded-[12px] p-4 space-y-3">
+                            <h3 className="font-display text-base font-medium text-slate-900 dark:text-slate-50">
+                                604 Sayfa Medine Mushafı
+                            </h3>
+                            <div className="flex items-center gap-2">
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={604}
+                                    value={pageJumpDraft}
+                                    onChange={(e) => setPageJumpDraft(e.target.value)}
+                                    placeholder="Sayfa (1-604)"
+                                    className="flex-1 min-h-[44px] px-3.5 rounded-[9px] bg-warm-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-600"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => openMushafPage(Number(pageJumpDraft) || 1)}
+                                    className="min-h-[44px] px-4 rounded-[9px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                                >
+                                    Sayfayı Aç
+                                </button>
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Veya Cüz başlangıç sayfalarından birini seçin:
+                            </p>
+                            <div className="grid grid-cols-5 sm:grid-cols-6 gap-2">
+                                {Array.from({ length: 30 }, (_, idx) => {
+                                    const juzNo = idx + 1;
+                                    const boundary = JUZ_BOUNDARIES[idx];
+                                    const pNo = getMushafPageForAyah(boundary.start.s, boundary.start.v);
+                                    return (
+                                        <button
+                                            key={juzNo}
+                                            type="button"
+                                            onClick={() => openMushafPage(pNo)}
+                                            className="min-h-[44px] rounded-[8px] bg-warm-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 flex flex-col items-center justify-center text-[11px] hover:border-emerald-500/40"
+                                        >
+                                            <span className="font-semibold text-slate-800 dark:text-slate-100">{juzNo}. Cüz</span>
+                                            <span className="font-mono text-[10px] text-slate-500">Syf {pNo}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                ) : listTab === 'bookmarks' ? (
+                    <div className="space-y-2.5">
+                        {bookmarks.length === 0 ? (
+                            <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 rounded-[12px] p-8 text-center space-y-2">
+                                <AppIcon icon={Bookmark} size={26} className="mx-auto text-slate-400" />
+                                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">Henüz yer imi veya not eklenmemiş</p>
+                                <p className="text-xs text-slate-500">Sure okurken herhangi bir ayette yer imi simgesine dokunarak kaydedebilirsiniz.</p>
+                            </div>
+                        ) : (
+                            bookmarks.map((b) => (
+                                <div
+                                    key={b.key}
+                                    className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-limestone-200/10 arch-soft-shadow rounded-[10px] p-4 space-y-2"
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setScrollToVerseNum(b.verseNumber);
+                                                setSelectedSurahId(b.surahId);
+                                            }}
+                                            className="text-left min-w-0 flex-1"
+                                        >
+                                            <span className="font-display text-sm font-medium text-emerald-700 dark:text-emerald-400 block truncate">
+                                                {b.surahName} Suresi · {b.verseNumber}. Ayet (Syf {b.page})
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setBookmarks(toggleQuranBookmark({
+                                                surahId: b.surahId,
+                                                verseNumber: b.verseNumber,
+                                                surahName: b.surahName,
+                                                arabic: b.arabic,
+                                                turkish: b.turkish,
+                                            }))}
+                                            className="text-xs text-rose-600 dark:text-rose-400 font-medium px-2 py-1"
+                                        >
+                                            Kaldır
+                                        </button>
+                                    </div>
+                                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                                        {b.turkish}
+                                    </p>
+                                    {b.note && (
+                                        <p className="text-xs bg-warm-100 dark:bg-slate-800 p-2.5 rounded-[8px] text-slate-700 dark:text-slate-200">
+                                            <strong>Not:</strong> {b.note}
+                                        </p>
+                                    )}
+                                </div>
+                            ))
+                        )}
+                    </div>
+                ) : (
+                    <>
+                        {/* Global Search Input (Surahs + 6,236 Verses + Surah:Verse) */}
+                        <div className="relative">
+                            <AppIcon icon={Search} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" sizeName="sm" />
+                            <input
+                                type="text"
+                                enterKeyHint="search"
+                                autoComplete="off"
+                                autoCorrect="off"
+                                placeholder="Sure, ayet meali veya 2:255 ara..."
+                                value={searchTerm}
+                                onFocus={(e) => {
+                                    const t = e.currentTarget;
+                                    setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 180);
+                                }}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                className="w-full pl-10 pr-10 min-h-[46px] limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 arch-soft-shadow rounded-[10px] text-slate-900 dark:text-slate-100 focus:border-emerald-600 outline-none transition-colors placeholder:text-slate-400 text-sm"
+                            />
+                            {searchTerm && (
+                                <button
+                                    type="button"
+                                    data-keep-keyboard="true"
+                                    onClick={() => setSearchTerm("")}
+                                    aria-label="Aramayı temizle"
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[6px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+                                >
+                                    <AppIcon icon={X} sizeName="sm" />
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Global Verse Search Hits */}
+                        {searchTerm.trim().length >= 2 && (
+                            <div className="space-y-2">
+                                <div className="flex items-center justify-between px-1">
+                                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                        {searchingVerses ? 'Ayetlerde aranıyor...' : `Ayet Eşleşmeleri (${verseSearchHits.length})`}
+                                    </span>
+                                </div>
+                                {verseSearchHits.length > 0 && (
+                                    <div className="space-y-2 max-h-[340px] overflow-y-auto no-scrollbar">
+                                        {verseSearchHits.map((hit) => (
+                                            <button
+                                                key={`hit-${hit.surahId}-${hit.verse.verse_number}`}
+                                                type="button"
+                                                onClick={() => {
+                                                    setScrollToVerseNum(hit.verse.verse_number);
+                                                    setSelectedSurahId(hit.surahId);
+                                                }}
+                                                className="w-full text-left p-3.5 rounded-[10px] limestone-surface bg-warm-50/95 dark:bg-slate-900/95 border border-emerald-500/20 arch-soft-shadow space-y-1 hover:border-emerald-500/50 transition-colors"
+                                            >
+                                                <div className="flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                                                    <span>{hit.surahName} Suresi · {hit.verse.verse_number}. Ayet</span>
+                                                    <span className="font-mono text-[11px] text-slate-400">
+                                                        Syf {getMushafPageForAyah(hit.surahId, hit.verse.verse_number)}
+                                                    </span>
+                                                </div>
+                                                <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                                                    {hit.verse.turkish}
+                                                </p>
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Editorial Surah Index */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {filteredSurahList.map((surah) => (
+                                <button
+                                    key={surah.id}
+                                    onClick={() => setSelectedSurahId(surah.id)}
+                                    className="w-full flex items-center justify-between px-4 min-h-[60px] limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 arch-soft-shadow rounded-[10px] hover:bg-warm-100/70 dark:hover:bg-slate-800/60 active:bg-warm-100 dark:active:bg-slate-800 transition-colors text-left"
+                                >
+                                    <div className="flex items-center gap-3.5 min-w-0">
+                                        <span className="w-7 text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                                            {String(surah.id).padStart(3, '0')}
+                                        </span>
+                                        <div className="min-w-0">
+                                            <span className="font-display text-base font-medium text-slate-900 dark:text-slate-100 block truncate">
+                                                {surah.name}
+                                            </span>
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                                                Syf {MUSHAF_PAGE_STARTS[getMushafPageForAyah(surah.id, 1) - 1] ? getMushafPageForAyah(surah.id, 1) : 1}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2.5 shrink-0">
+                                        <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                            {surah.verse_count} Ayet
+                                        </span>
+                                        <AppIcon icon={ChevronRight} sizeName="sm" className="text-slate-400" />
+                                    </div>
+                                </button>
+                            ))}
+
+                            {filteredSurahList.length === 0 && verseSearchHits.length === 0 && (
+                                <div className="md:col-span-2 text-center py-12 text-slate-500 text-sm limestone-surface bg-warm-50/90 dark:bg-slate-900/90 border border-limestone-200/10 rounded-[10px]">
+                                    Aramanızla eşleşen sure veya ayet bulunamadı.
+                                </div>
+                            )}
+                        </div>
+                    </>
+                )}
             </div>
 
             {/* Hatim Goal & Position Settings Bottom Sheet */}
@@ -1615,7 +2666,6 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                     </div>
 
                     <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-4">
-                        {/* Goal Unit Segmented Toggle */}
                         <div className="bg-warm-200 dark:bg-slate-800 p-1 rounded-[10px] grid grid-cols-2 gap-1">
                             <button
                                 type="button"
@@ -1651,7 +2701,6 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                             </button>
                         </div>
 
-                        {/* Presets */}
                         <div className="space-y-2">
                             <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
                                 {goalUnitDraft === 'juz' ? 'Günlük Cüz Seçimi' : 'Günlük Sayfa Seçimi'}
@@ -1679,7 +2728,6 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                             </div>
                         </div>
 
-                        {/* Custom Goal Amount */}
                         <div className="space-y-1.5">
                             <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
                                 {goalUnitDraft === 'juz' ? 'Özel Cüz Miktarı (0.5 – 30)' : 'Özel Sayfa Hedefi (1 – 604)'}
@@ -1698,7 +2746,6 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                             />
                         </div>
 
-                        {/* Current Page Adjuster */}
                         <div className="space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
                                 <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -1735,7 +2782,7 @@ export const QuranReader: React.FC<{ onBack: () => void; initialMemoMode?: boole
                 </form>
             </PortalSheet>
 
-            {/* Clean Confirmation Sheet (replaces window.confirm) */}
+            {/* Clean Confirmation Sheet */}
             <PortalDialog
                 isOpen={showResetConfirm}
                 onClose={() => setShowResetConfirm(false)}

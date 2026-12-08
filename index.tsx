@@ -15,14 +15,19 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
 import '@fontsource/amiri/400.css';
 import '@fontsource/amiri/700.css';
+import { registerSW } from 'virtual:pwa-register';
 import './src/index.css';
 
 // Service Worker Kaydı (Yalnızca Web ortamında)
 if ('serviceWorker' in navigator && !Capacitor.isNativePlatform()) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
+  registerSW({
+    immediate: true,
+    onRegisteredSW() {
+      // SW registered
+    },
+    onRegisterError() {
       // Service worker registration skipped
-    });
+    },
   });
 }
 

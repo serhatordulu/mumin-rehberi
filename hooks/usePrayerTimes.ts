@@ -138,8 +138,7 @@ export const usePrayerTimes = (coords: Coordinates | null, diyanetDistrictId?: s
           const lastVerifiedAt = getLastVerifyTimestamp(diyanetDistrictId);
           const throttleElapsed = Date.now() - lastVerifiedAt >= VERIFY_THROTTLE_MS;
 
-          if ((!isSoftResume || throttleElapsed) && throttleElapsed) {
-            saveLastVerifyTimestamp(diyanetDistrictId, Date.now());
+          if (throttleElapsed) {
             const verified = await verifyAndSyncDiyanetTimes(
               diyanetDistrictId,
               result.times,
@@ -147,6 +146,9 @@ export const usePrayerTimes = (coords: Coordinates | null, diyanetDistrictId?: s
               new Date(),
               coords
             );
+            if (verified) {
+              saveLastVerifyTimestamp(diyanetDistrictId, Date.now());
+            }
             if (isMounted && verified && (verified.changed || verified.hijriDate !== result.hijriDate)) {
               lastStateRef.current = { times: verified.times, dateKey };
               setState((prev) => ({

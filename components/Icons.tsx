@@ -86,7 +86,18 @@ import {
   Activity,
   Bot,
   Flag,
-  Upload
+  Upload,
+  Bookmark,
+  VolumeX,
+  Camera,
+  Wifi,
+  HardDrive,
+  Timer,
+  History,
+  Pin,
+  CheckCircle2,
+  ArrowRight,
+  Image as ImageIcon
 } from 'lucide-react';
 
 const Mosque = (props: any) => (
@@ -276,6 +287,17 @@ export {
   Bot,
   Flag,
   Upload,
+  Bookmark,
+  VolumeX,
+  Camera,
+  Wifi,
+  HardDrive,
+  Timer,
+  History,
+  Pin,
+  CheckCircle2,
+  ArrowRight,
+  ImageIcon,
   Mosque,
   Tasbih,
   KaabaIcon

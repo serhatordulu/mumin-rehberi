@@ -109,10 +109,21 @@ export const getDailyGoalPages = (state: HatimProgressState): number => {
   return Math.max(1, Math.round(state.dailyGoalAmount));
 };
 
+export const JUZ_START_PAGES: readonly number[] = [
+  1, 22, 42, 62, 82, 102, 121, 142, 162, 182,
+  201, 222, 242, 262, 282, 302, 322, 342, 362, 382,
+  402, 422, 442, 462, 482, 502, 522, 542, 562, 582,
+];
+
 export const getCurrentJuzNumber = (totalPagesRead: number): number => {
   if (totalPagesRead <= 0) return 1;
   if (totalPagesRead >= TOTAL_QURAN_PAGES) return 30;
-  return Math.min(30, Math.floor(totalPagesRead / PAGES_PER_JUZ) + 1);
+  for (let i = JUZ_START_PAGES.length - 1; i >= 0; i--) {
+    if (totalPagesRead >= JUZ_START_PAGES[i]) {
+      return i + 1;
+    }
+  }
+  return 1;
 };
 
 export const formatGoalSummary = (state: HatimProgressState): string => {

@@ -115,12 +115,13 @@ export const syncCustomDuaReminders = async (
     ? await NotificationService.requestPermissions()
     : await NotificationService.hasPermission();
 
-  if (!hasPermission) {
-    return { scheduledCount: 0, permissionGranted: false };
-  }
-
   if (allToCancel.length > 0) {
     await NotificationService.cancelMany(allToCancel);
+  }
+
+  if (!hasPermission) {
+    saveTrackedNotificationIds([]);
+    return { scheduledCount: 0, permissionGranted: false };
   }
 
   const nextTrackedIds: number[] = [];

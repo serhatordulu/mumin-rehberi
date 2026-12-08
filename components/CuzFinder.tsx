@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Share } from '@capacitor/share';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { ChevronRight, ChevronLeft, Loader2, AlertTriangle, Share2 } from './Icons';
 import { checkQuranDataExists, getJuzFromDB } from '../services/db';
 import { JUZ_BOUNDARIES, SURAH_META } from '../data/quran_data';
+import { getMushafPageForAyah } from '../data/mushaf_pages';
 import { recordReadingActivity } from '../services/statsService';
 import { notifyAdTransitionOpportunity } from '../services/adService';
 import { useApp } from '../contexts/AppContext';
+import { shareOrCopyText } from '../utils/appHelpers';
 
 interface JuzItem {
     id: number;
@@ -39,7 +40,7 @@ const JUZ_SUMMARIES: Record<number, string> = {
     22: "Peygamber ahlakı, tesettür, Sebe', Fâtır ve Yâsîn suresinin başlangıcı anlatılır.",
     23: "Yâsîn, Sâffât, Sâd ve Zümer surelerinde haşir, şükür ve tevhid hakikatleri işlenir.",
     24: "Ümitsizliğe düşmemek, Mü'min (Gâfir) ve Fussilet surelerinde dua ile sabır anlatılır.",
-    25: "İstişare ahlakı, Şûrâ, Zuhruf, Duhân ve Câsiye surelerinin hikmetleri yer alır.",
+    25: "İstişare ahlakı, Şûrâ, Zuhruf, Duhân ve Câsiye surelerinin hikmetleri işlenir.",
     26: "Ahkâf, Muhammed, Fetih, Hucurât ahlak ilkeleri ve Kâf suresi anlatılır.",
     27: "Zâriyât, Tûr, Necm, Kamer, Rahmân'ın nimetleri, Vâkıa ve Hadîd sureleri yer alır.",
     28: "Mücâdele'den Tahrîm'e kadar aile, infak, cuma ve takva bilinci sureleri (Kad Semi'allâh).",
@@ -69,29 +70,42 @@ export const CuzFinder: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     const [juzLoading, setJuzLoading] = useState(false);
     const [juzError, setJuzError] = useState<string | null>(null);
     const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+    const [activePageIndex, setActivePageIndex] = useState(0);
+    const [showAllPages, setShowAllPages] = useState(false);
+    const feedbackTimerRef = React.useRef<number | null>(null);
 
-    const triggerShare = async (title: string, text: string) => {
-        try {
-            await Share.share({ title, text, dialogTitle: title });
-            return;
-        } catch (err: any) {
-            const msg = String(err?.message || err || '').toLowerCase();
-            if (msg.includes('cancel') || msg.includes('abort')) {
-                return;
+    useEffect(() => {
+        return () => {
+            if (feedbackTimerRef.current !== null) {
+                window.clearTimeout(feedbackTimerRef.current);
+                feedbackTimerRef.current = null;
             }
-        }
-        try {
-            await navigator.clipboard.writeText(text);
+        };
+    }, []);
+
+    const triggerShare = async (
+        title: string,
+        text: string,
+        opts?: { arabic?: string; subtitle?: string }
+    ) => {
+        const res = await shareOrCopyText({
+            title,
+            text,
+            arabic: opts?.arabic,
+            subtitle: opts?.subtitle,
+        });
+        if (res === 'copied') {
             setShareFeedback('Paylaşım metni panoya kopyalandı');
-            setTimeout(() => setShareFeedback(null), 2200);
-        } catch {
-            // Clipboard unavailable
+            if (feedbackTimerRef.current !== null) {
+                window.clearTimeout(feedbackTimerRef.current);
+            }
+            feedbackTimerRef.current = window.setTimeout(() => setShareFeedback(null), 2200);
         }
     };
 
     const handleShareJuz = (juz: JuzItem) => {
         const text = `${juz.title} (${juz.range})\n\n${juz.summary}\n\n— Mümin Rehberi`;
-        triggerShare(juz.title, text);
+        triggerShare(juz.title, text, { subtitle: juz.range });
     };
 
     const handleShareVerse = (juz: JuzItem, verse: any) => {
@@ -101,11 +115,16 @@ export const CuzFinder: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             `${verse.surahName} Suresi · ${verse.verse_number}. Ayet · ${juz.title}`,
             '— Mümin Rehberi',
         ].filter(Boolean);
-        triggerShare(`${verse.surahName} Suresi, ${verse.verse_number}. Ayet`, parts.join('\n\n'));
+        triggerShare(`${verse.surahName} Suresi, ${verse.verse_number}. Ayet`, parts.join('\n\n'), {
+            arabic: verse.arabic,
+            subtitle: juz.title,
+        });
     };
 
     const handleCuzSelect = async (juz: JuzItem) => {
         setSelectedJuz(juz);
+        setActivePageIndex(0);
+        setShowAllPages(false);
         const hasData = await checkQuranDataExists();
         if (!hasData) {
             setJuzError("Kur'an verileri indirilmemiş. Lütfen 'Kur'an-ı Kerim' menüsünden verileri indiriniz.");
@@ -116,17 +135,56 @@ export const CuzFinder: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         try {
             const result = await getJuzFromDB(juz.id);
             if (result) {
-                setViewingJuzContent(result.verses);
+                const enriched = result.verses.map((v: any) => ({
+                    ...v,
+                    mushafPage: getMushafPageForAyah(v.surah_id, v.verse_number),
+                }));
+                setViewingJuzContent(enriched);
                 recordReadingActivity('quran');
             } else {
                 setJuzError("Cüz verisi okunurken bir hata oluştu.");
             }
-        } catch (e) {
+        } catch {
             setJuzError("Veritabanı hatası.");
         } finally {
             setJuzLoading(false);
         }
     };
+
+    const juzPages = useMemo(() => {
+        if (!viewingJuzContent || viewingJuzContent.length === 0) return [] as Array<{ page: number; verses: any[] }>;
+        const map = new Map<number, any[]>();
+        for (const v of viewingJuzContent) {
+            const p = v.mushafPage || getMushafPageForAyah(v.surah_id, v.verse_number);
+            const list = map.get(p);
+            if (list) list.push(v);
+            else map.set(p, [v]);
+        }
+        return Array.from(map.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map(([page, verses]) => ({ page, verses }));
+    }, [viewingJuzContent]);
+
+    const surahsInJuz = useMemo(() => {
+        if (!viewingJuzContent) return [] as Array<{ id: number; name: string; pageIndex: number }>;
+        const seen = new Set<number>();
+        const list: Array<{ id: number; name: string; pageIndex: number }> = [];
+        for (const v of viewingJuzContent) {
+            if (!seen.has(v.surah_id)) {
+                seen.add(v.surah_id);
+                const pageNo = v.mushafPage || getMushafPageForAyah(v.surah_id, v.verse_number);
+                const pageIdx = Math.max(0, juzPages.findIndex((p) => p.page === pageNo));
+                list.push({ id: v.surah_id, name: v.surahName, pageIndex: pageIdx });
+            }
+        }
+        return list;
+    }, [viewingJuzContent, juzPages]);
+
+    const visibleVerses = useMemo(() => {
+        if (!viewingJuzContent) return [];
+        if (showAllPages || juzPages.length === 0) return viewingJuzContent;
+        return juzPages[Math.min(activePageIndex, juzPages.length - 1)]?.verses || [];
+    }, [viewingJuzContent, showAllPages, juzPages, activePageIndex]);
 
     const handleBack = useCallback(() => {
         if (selectedJuz) {
@@ -217,19 +275,64 @@ export const CuzFinder: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                             </div>
                         ) : (
                             <div className="space-y-3">
-                                <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 p-4 rounded-[10px] border border-limestone-200/10 arch-soft-shadow">
-                                    <h4 className="font-display font-medium text-emerald-700 dark:text-emerald-400 text-sm mb-1">
-                                        {selectedJuz.range}
-                                    </h4>
-                                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                                        {selectedJuz.summary}
-                                    </p>
+                                <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 p-4 rounded-[10px] border border-limestone-200/10 arch-soft-shadow space-y-3">
+                                    <div>
+                                        <h4 className="font-display font-medium text-emerald-700 dark:text-emerald-400 text-sm mb-1">
+                                            {selectedJuz.range}
+                                        </h4>
+                                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                                            {selectedJuz.summary}
+                                        </p>
+                                    </div>
+
+                                    {/* Mushaf Page Pagination & Quick Surah Jump */}
+                                    {juzPages.length > 0 && (
+                                        <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 space-y-2.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowAllPages((p) => !p)}
+                                                    className={`min-h-[36px] px-3 rounded-[8px] text-xs font-semibold border transition-colors ${
+                                                        showAllPages
+                                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                                            : 'bg-warm-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                                    }`}
+                                                >
+                                                    {showAllPages ? 'Sayfa Sayfa Göster' : `Tüm Cüz (${juzPages.length} Syf)`}
+                                                </button>
+                                                {!showAllPages && (
+                                                    <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                                        Mushaf Syf {juzPages[activePageIndex]?.page} ({activePageIndex + 1}/{juzPages.length})
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            {surahsInJuz.length > 1 && (
+                                                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                                                    {surahsInJuz.map((s) => (
+                                                        <button
+                                                            key={s.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setShowAllPages(false);
+                                                                setActivePageIndex(s.pageIndex);
+                                                            }}
+                                                            className="shrink-0 min-h-[34px] px-2.5 rounded-[7px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-emerald-500/40"
+                                                        >
+                                                            {s.name}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
-                                {viewingJuzContent && viewingJuzContent.map((verse: any) => (
+
+                                {visibleVerses.map((verse: any) => (
                                     <div key={`${verse.surah_id}-${verse.verse_number}-${verse.id}`} className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] p-5 border border-limestone-200/10 arch-soft-shadow">
                                         <div className="flex items-center justify-between gap-2 mb-3 pb-2.5 border-b border-slate-200/60 dark:border-slate-800">
                                             <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                                                {verse.surahName} · Ayet {verse.verse_number}
+                                                {verse.surahName} · Ayet {verse.verse_number} · Syf {verse.mushafPage}
                                             </span>
                                             <button
                                                 type="button"
@@ -251,6 +354,29 @@ export const CuzFinder: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                                         </p>
                                     </div>
                                 ))}
+
+                                {!showAllPages && juzPages.length > 1 && (
+                                    <div className="flex items-center gap-2 pt-2">
+                                        <button
+                                            type="button"
+                                            disabled={activePageIndex === 0}
+                                            onClick={() => setActivePageIndex((i) => Math.max(0, i - 1))}
+                                            className="flex-1 min-h-[44px] rounded-[9px] bg-warm-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold disabled:opacity-40 flex items-center justify-center gap-1.5"
+                                        >
+                                            <ChevronLeft size={16} />
+                                            <span>Önceki Sayfa</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={activePageIndex >= juzPages.length - 1}
+                                            onClick={() => setActivePageIndex((i) => Math.min(juzPages.length - 1, i + 1))}
+                                            className="flex-1 min-h-[44px] rounded-[9px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40 flex items-center justify-center gap-1.5"
+                                        >
+                                            <span>Sonraki Sayfa</span>
+                                            <ChevronRight size={16} />
+                                        </button>
+                                    </div>
+                                )}
                             </div>
                         )}
                     </div>

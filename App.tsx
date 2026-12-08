@@ -17,6 +17,8 @@ import { AppProvider, useApp } from './contexts/AppContext';
 import { AudioProvider } from './contexts/AudioContext';
 import { Onboarding } from './components/Onboarding';
 import { AppRatingModal } from './components/AppRatingModal';
+import { LocationPickerModal } from './components/LocationPickerModal';
+import { ShareSheetModal } from './components/ShareSheetModal';
 import {
     recordAppLaunchAndCheckEligibility,
     markAppRated,
@@ -63,7 +65,12 @@ const AppContent: React.FC = () => {
   const {
       activeTab, setActiveTab,
       showMenu, setShowMenu,
-      locationPickerOpen, closeLocationPicker,
+      locationPickerOpen,
+      locationIssueReason,
+      locationPickerSubtitle,
+      locationPickerHighlightSearch,
+      closeLocationPicker,
+      requestLocationPermission,
       triggerBackHandler,
       isOnline: _isOnline, location,
       themeMode,
@@ -159,14 +166,22 @@ const AppContent: React.FC = () => {
     const initStartupNotifications = async () => {
       if (!showOnboarding && !startupNotifPromptedRef.current) {
         startupNotifPromptedRef.current = true;
-        let alreadyPromptedInOnboarding = false;
+        let alreadyPromptedNotif = false;
+        let alreadyPromptedAlarm = false;
+        let alreadyPromptedLocation = false;
         try {
-          alreadyPromptedInOnboarding = localStorage.getItem('notif_permission_requested') === 'true';
+          alreadyPromptedNotif = localStorage.getItem('notif_permission_requested') === 'true';
+          alreadyPromptedAlarm = localStorage.getItem('alarm_permission_requested') === 'true';
+          alreadyPromptedLocation = localStorage.getItem('location_permission_requested') === 'true' || Boolean(localStorage.getItem('user_location'));
         } catch {
-          alreadyPromptedInOnboarding = false;
+          alreadyPromptedNotif = false;
+          alreadyPromptedAlarm = false;
+          alreadyPromptedLocation = false;
         }
-        if (!alreadyPromptedInOnboarding) {
+
+        if (!alreadyPromptedNotif) {
           try {
+            localStorage.setItem('notif_permission_requested', 'true');
             await new Promise((resolve) => setTimeout(resolve, 350));
             const perm = await LocalNotifications.checkPermissions();
             if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') {
@@ -174,6 +189,27 @@ const AppContent: React.FC = () => {
             }
           } catch {
             // Ignore permission prompt errors
+          }
+        }
+
+        if (!alreadyPromptedLocation) {
+          try {
+            localStorage.setItem('location_permission_requested', 'true');
+            await requestLocationPermission().catch(() => {});
+          } catch {
+            // Ignore location errors
+          }
+        }
+
+        if (!alreadyPromptedAlarm) {
+          try {
+            localStorage.setItem('alarm_permission_requested', 'true');
+            const exactState = await NotificationService.checkExactAlarmSetting();
+            if (exactState === 'prompt' || exactState === 'denied') {
+              await NotificationService.openExactAlarmSettings();
+            }
+          } catch {
+            // Ignore exact alarm errors
           }
         }
       }
@@ -283,25 +319,45 @@ const AppContent: React.FC = () => {
     StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light }).catch(() => {});
   }, [themeMode]);
 
+  const backButtonStateRef = useRef({
+      locationPickerOpen,
+      closeLocationPicker,
+      showMenu,
+      activeTab,
+      setActiveTab,
+      setShowMenu,
+      triggerBackHandler,
+  });
+  backButtonStateRef.current = {
+      locationPickerOpen,
+      closeLocationPicker,
+      showMenu,
+      activeTab,
+      setActiveTab,
+      setShowMenu,
+      triggerBackHandler,
+  };
+
   // Android Back Button Handler (Modal -> Menu -> Sub-view -> Home -> Exit)
   useEffect(() => {
       let backHandle: { remove: () => Promise<void> } | null = null;
       let isMounted = true;
 
       CapacitorApp.addListener('backButton', () => {
-          if (locationPickerOpen) {
-              closeLocationPicker();
+          const s = backButtonStateRef.current;
+          if (s.locationPickerOpen) {
+              s.closeLocationPicker();
               return;
           }
-          if (showMenu) {
-              setShowMenu(false);
+          if (s.showMenu) {
+              s.setShowMenu(false);
               return;
           }
-          if (triggerBackHandler()) {
+          if (s.triggerBackHandler()) {
               return;
           }
-          if (activeTab !== AppTab.HOME) {
-              setActiveTab(AppTab.HOME);
+          if (s.activeTab !== AppTab.HOME) {
+              s.setActiveTab(AppTab.HOME);
               return;
           }
           CapacitorApp.exitApp();
@@ -317,7 +373,7 @@ const AppContent: React.FC = () => {
           isMounted = false;
           backHandle?.remove();
       };
-  }, [locationPickerOpen, closeLocationPicker, showMenu, activeTab, setActiveTab, setShowMenu, triggerBackHandler]);
+  }, []);
 
   const goHome = () => setActiveTab(AppTab.HOME);
 
@@ -391,8 +447,23 @@ const AppContent: React.FC = () => {
     );
   };
 
+  const locationModal = (
+    <LocationPickerModal
+        isOpen={locationPickerOpen}
+        onClose={closeLocationPicker}
+        subtitle={locationPickerSubtitle}
+        issueReason={locationIssueReason}
+        highlightSearch={locationPickerHighlightSearch}
+    />
+  );
+
   if (showOnboarding) {
-      return <Onboarding onComplete={() => setShowOnboarding(false)} />;
+      return (
+          <>
+              <Onboarding onComplete={() => setShowOnboarding(false)} />
+              {locationModal}
+          </>
+      );
   }
 
   const shouldShowHeader = activeTab === AppTab.HOME;
@@ -425,6 +496,8 @@ const AppContent: React.FC = () => {
                 setShowRatingModal(false);
             }}
         />
+        {locationModal}
+        <ShareSheetModal />
     </MainLayout>
   );
 };

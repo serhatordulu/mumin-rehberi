@@ -291,60 +291,91 @@ export interface DailyPrayerFetchResult {
   source: 'diyanet-live' | 'diyanet-cache' | 'aladhan';
 }
 
+const hasCoverageForDays = (rows: DiyanetApiVakitRaw[], daysCount: number): boolean => {
+  const safeDays = Math.max(1, daysCount);
+  const rowDates = new Set(rows.map((r) => r.MiladiTarihKisa));
+  const base = new Date();
+  base.setHours(0, 0, 0, 0);
+  for (let i = 0; i < safeDays; i++) {
+    const d = new Date(base);
+    d.setDate(base.getDate() + i);
+    if (!rowDates.has(formatDateDot(d))) {
+      return false;
+    }
+  }
+  return true;
+};
+
 const fetchDiyanetVakitlerWithSource = async (
-  diyanetDistrictId: string
+  diyanetDistrictId: string,
+  minDaysCoverage = 1
 ): Promise<{ rows: DiyanetApiVakitRaw[]; fromCache: boolean }> => {
   if (!diyanetDistrictId) {
     throw new Error('Geçersiz Diyanet ilçe kodu.');
   }
 
-  const todayDot = formatDateDot(new Date());
+  let fallbackRows: DiyanetApiVakitRaw[] | null = null;
 
   const mem = memoryVakitlerCache.get(diyanetDistrictId);
-  if (mem && mem.some((row) => row.MiladiTarihKisa === todayDot)) {
-    return { rows: mem, fromCache: true };
+  if (mem) {
+    if (hasCoverageForDays(mem, minDaysCoverage)) {
+      return { rows: mem, fromCache: true };
+    }
+    if (hasCoverageForDays(mem, 1)) {
+      fallbackRows = mem;
+    }
   }
 
   const storageKey = `diyanet_vakitler_v1_${diyanetDistrictId}`;
   try {
     const cachedEntry = await getPrayerCache<DiyanetApiVakitRaw[]>(storageKey);
-    if (
-      cachedEntry &&
-      isValidDiyanetVakitArray(cachedEntry.data) &&
-      cachedEntry.data.some((row) => row.MiladiTarihKisa === todayDot)
-    ) {
-      memoryVakitlerCache.set(diyanetDistrictId, cachedEntry.data);
-      return { rows: cachedEntry.data, fromCache: true };
+    if (cachedEntry && isValidDiyanetVakitArray(cachedEntry.data)) {
+      if (hasCoverageForDays(cachedEntry.data, minDaysCoverage)) {
+        memoryVakitlerCache.set(diyanetDistrictId, cachedEntry.data);
+        return { rows: cachedEntry.data, fromCache: true };
+      }
+      if (!fallbackRows && hasCoverageForDays(cachedEntry.data, 1)) {
+        fallbackRows = cachedEntry.data;
+      }
     }
   } catch {
     // Ignore cache read error
   }
 
-  const response = await fetchWithTimeout(
-    `${DIYANET_API_BASE}/vakitler/${diyanetDistrictId}`,
-    8000,
-    { cache: 'no-store' }
-  );
-  if (!response.ok) {
-    throw new Error('Diyanet verilerine dayalı vakitler alınamadı.');
+  try {
+    const response = await fetchWithTimeout(
+      `${DIYANET_API_BASE}/vakitler/${diyanetDistrictId}`,
+      8000,
+      { cache: 'no-store' }
+    );
+    if (!response.ok) {
+      throw new Error('Diyanet verilerine dayalı vakitler alınamadı.');
+    }
+
+    const rows: unknown = await response.json();
+    if (!isValidDiyanetVakitArray(rows)) {
+      throw new Error('Diyanet vakit verisi formatı geçersiz.');
+    }
+
+    memoryVakitlerCache.set(diyanetDistrictId, rows);
+    await setPrayerCache(storageKey, rows, CALENDAR_TTL_MS);
+
+    return { rows, fromCache: false };
+  } catch (err) {
+    if (fallbackRows) {
+      memoryVakitlerCache.set(diyanetDistrictId, fallbackRows);
+      return { rows: fallbackRows, fromCache: true };
+    }
+    throw err;
   }
-
-  const rows: unknown = await response.json();
-  if (!isValidDiyanetVakitArray(rows)) {
-    throw new Error('Diyanet vakit verisi formatı geçersiz.');
-  }
-
-  memoryVakitlerCache.set(diyanetDistrictId, rows);
-  await setPrayerCache(storageKey, rows, CALENDAR_TTL_MS);
-
-  return { rows, fromCache: false };
 };
 
 // Diyanet verilerine dayalı Aylık/30 Günlük Vakit Tablosu (IlceID)
 export const fetchDiyanetVakitlerRaw = async (
-  diyanetDistrictId: string
+  diyanetDistrictId: string,
+  minDaysCoverage = 1
 ): Promise<DiyanetApiVakitRaw[]> => {
-  const { rows } = await fetchDiyanetVakitlerWithSource(diyanetDistrictId);
+  const { rows } = await fetchDiyanetVakitlerWithSource(diyanetDistrictId, minDaysCoverage);
   return rows;
 };
 
@@ -603,7 +634,7 @@ export const fetchMultiDayPrayerTimes = async (
   let diyanetRows: DiyanetApiVakitRaw[] = [];
   if (diyanetDistrictId) {
     try {
-      diyanetRows = await fetchDiyanetVakitlerRaw(diyanetDistrictId);
+      diyanetRows = await fetchDiyanetVakitlerRaw(diyanetDistrictId, daysCount);
     } catch {
       diyanetRows = [];
     }

@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { ChevronLeft, ChevronRight, Calendar, MapPin, Loader2, Info } from './Icons';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Calendar, MapPin, Loader2, Info, Share2, Check } from './Icons';
 import { Coordinates } from '../types';
 import { fetchMonthlyDiyanetCalendar, MonthlyPrayerDay } from '../services/prayerService';
+import { shareOrCopyText } from '../utils/appHelpers';
 
 interface PrayerCalendarProps {
   onBack: () => void;
@@ -22,6 +23,18 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
   const [monthlyData, setMonthlyData] = useState<MonthlyPrayerDay[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [onlyRamadan, setOnlyRamadan] = useState(false);
+  const [sharedOk, setSharedOk] = useState(false);
+  const shareTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+        shareTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const fetchMonthlyTimes = useCallback(async () => {
     if (!coords) {
@@ -52,6 +65,7 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
   }, [fetchMonthlyTimes]);
 
   const handlePrevMonth = () => {
+    setOnlyRamadan(false);
     if (viewMonth === 1) {
       setViewMonth(12);
       setViewYear((y) => y - 1);
@@ -61,6 +75,7 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
   };
 
   const handleNextMonth = () => {
+    setOnlyRamadan(false);
     if (viewMonth === 12) {
       setViewMonth(1);
       setViewYear((y) => y + 1);
@@ -70,6 +85,7 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
   };
 
   const handleResetToCurrentMonth = () => {
+    setOnlyRamadan(false);
     const now = new Date();
     setViewYear(now.getFullYear());
     setViewMonth(now.getMonth() + 1);
@@ -83,10 +99,41 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
     new Set(monthlyData.map((d) => d.hijriMonthTr).filter(Boolean))
   ).join(' / ');
 
+  const hasRamadanDays = useMemo(
+    () => monthlyData.some((d) => d.hijriMonthTr.toLowerCase().includes('ramazan')),
+    [monthlyData]
+  );
+
+  const displayedDays = useMemo(() => {
+    if (!onlyRamadan) return monthlyData;
+    return monthlyData.filter((d) => d.hijriMonthTr.toLowerCase().includes('ramazan'));
+  }, [monthlyData, onlyRamadan]);
+
   const currentMonthTitle = new Date(viewYear, viewMonth - 1, 1).toLocaleDateString('tr-TR', {
     month: 'long',
     year: 'numeric',
   });
+
+  const handleShareCalendar = async () => {
+    if (displayedDays.length === 0) return;
+    const lines = displayedDays.map(
+      (d) =>
+        `${String(d.dayNum).padStart(2, '0')} ${d.monthShort} (${d.hijri || '-'}) · İmsak ${d.timings.Imsak} | Öğle ${d.timings.Dhuhr} | İkindi ${d.timings.Asr} | Akşam ${d.timings.Maghrib} | Yatsı ${d.timings.Isha}`
+    );
+    const text = `${locationName} - ${currentMonthTitle} İmsakiyesi\n\n${lines.join('\n')}\n\nMümin Rehberi`;
+    const res = await shareOrCopyText({
+      title: `${locationName} İmsakiyesi`,
+      text,
+      subtitle: currentMonthTitle,
+    });
+    if (res === 'shared' || res === 'copied') {
+      setSharedOk(true);
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+      }
+      shareTimerRef.current = window.setTimeout(() => setSharedOk(false), 2000);
+    }
+  };
 
   const hasDiyanet = monthlyData.some((d) => d.source === 'diyanet');
   const hasAladhan = monthlyData.some((d) => d.source === 'aladhan');
@@ -106,7 +153,7 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
         className="flex items-center justify-between px-3 bg-warm-200/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-40 sticky top-0"
         style={{ paddingTop: 'calc(max(var(--sat, 0px), 10px))', paddingBottom: '10px' }}
       >
-        <div className="w-[76px] flex items-center justify-start shrink-0">
+        <div className="w-[84px] flex items-center justify-start shrink-0">
           <button
             onClick={onBack}
             aria-label="Geri"
@@ -126,15 +173,23 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
             </p>
           )}
         </div>
-        <div className="w-[76px] flex items-center justify-end shrink-0">
+        <div className="w-[84px] flex items-center justify-end gap-1 shrink-0">
           {!isCurrentMonthView && (
             <button
               onClick={handleResetToCurrentMonth}
-              className="min-h-[40px] px-3 rounded-[8px] bg-warm-100 dark:bg-slate-900 text-xs font-semibold text-emerald-700 dark:text-emerald-400 border border-slate-200/80 dark:border-slate-800 whitespace-nowrap active:scale-95 transition-all shrink-0"
+              className="min-h-[38px] px-2.5 rounded-[8px] bg-warm-100 dark:bg-slate-900 text-xs font-semibold text-emerald-700 dark:text-emerald-400 border border-slate-200/80 dark:border-slate-800 whitespace-nowrap active:scale-95 transition-all"
             >
               Bugün
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleShareCalendar}
+            aria-label="İmsakiyeyi paylaş"
+            className="min-w-[40px] min-h-[40px] rounded-[8px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all"
+          >
+            {sharedOk ? <Check size={17} className="text-emerald-600" /> : <Share2 size={17} />}
+          </button>
         </div>
       </header>
 
@@ -173,6 +228,25 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
           </button>
         </div>
 
+        {hasRamadanDays && (
+          <div className="mb-3 flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50">
+            <span className="text-xs font-medium text-emerald-800 dark:text-emerald-200">
+              Bu ayda Ramazan günleri yer alıyor
+            </span>
+            <button
+              type="button"
+              onClick={() => setOnlyRamadan((prev) => !prev)}
+              className={`min-h-[34px] px-3 rounded-[7px] text-xs font-semibold transition-colors ${
+                onlyRamadan
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border border-emerald-300/60 dark:border-emerald-700/60'
+              }`}
+            >
+              {onlyRamadan ? 'Tüm Ayı Göster' : 'Sadece Ramazan'}
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="flex flex-col items-center justify-center py-20 text-slate-500 dark:text-slate-400">
             <Loader2 size={28} className="animate-spin mb-3 text-emerald-600 dark:text-emerald-400" />
@@ -191,39 +265,47 @@ export const PrayerCalendar: React.FC<PrayerCalendarProps> = ({
         ) : (
           <div className="space-y-3">
             <div className="limestone-surface bg-warm-50/90 dark:bg-slate-900/90 rounded-[10px] border border-limestone-200/10 arch-soft-shadow overflow-x-auto no-scrollbar">
-              <table className="w-full min-w-[330px] table-fixed border-collapse">
+              <table className="w-full min-w-[360px] table-fixed border-collapse">
                 <thead>
                   <tr className="bg-warm-100/70 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                    <th className="w-[14%] py-2.5 px-1 text-center">Gün</th>
-                    <th className="w-[14.3%] py-2.5 px-0.5 text-center">İmsak</th>
-                    <th className="w-[14.3%] py-2.5 px-0.5 text-center">Güneş</th>
-                    <th className="w-[14.3%] py-2.5 px-0.5 text-center">Öğle</th>
-                    <th className="w-[14.3%] py-2.5 px-0.5 text-center">İkindi</th>
-                    <th className="w-[14.3%] py-2.5 px-0.5 text-center">Akşam</th>
-                    <th className="w-[14.3%] py-2.5 px-0.5 text-center">Yatsı</th>
+                    <th className="w-[18%] py-2.5 px-1 text-center">Gün / Hicrî</th>
+                    <th className="w-[13.6%] py-2.5 px-0.5 text-center">İmsak</th>
+                    <th className="w-[13.6%] py-2.5 px-0.5 text-center">Güneş</th>
+                    <th className="w-[13.6%] py-2.5 px-0.5 text-center">Öğle</th>
+                    <th className="w-[13.6%] py-2.5 px-0.5 text-center">İkindi</th>
+                    <th className="w-[13.6%] py-2.5 px-0.5 text-center">Akşam</th>
+                    <th className="w-[13.6%] py-2.5 px-0.5 text-center">Yatsı</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/70">
-                  {monthlyData.map((day, idx) => {
+                  {displayedDays.map((day, idx) => {
                     const isToday = isCurrentMonthView && day.dayNum === today;
+                    const isRamadanDay = day.hijriMonthTr.toLowerCase().includes('ramazan');
                     return (
                       <tr
                         key={idx}
                         className={
                           isToday
                             ? 'bg-emerald-50/85 dark:bg-emerald-900/25'
-                            : 'hover:bg-warm-100/40 dark:hover:bg-slate-800/30'
+                            : isRamadanDay
+                              ? 'bg-amber-50/40 dark:bg-amber-950/15 hover:bg-amber-50/70 dark:hover:bg-amber-950/25'
+                              : 'hover:bg-warm-100/40 dark:hover:bg-slate-800/30'
                         }
                       >
-                        <td className="py-2 px-1 text-center">
-                          <div
-                            className={`inline-flex items-center justify-center w-7 h-7 rounded-[6px] text-xs font-mono font-semibold tabular-nums ${
-                              isToday
-                                ? 'bg-emerald-600 text-white'
-                                : 'text-slate-800 dark:text-slate-200'
-                            }`}
-                          >
-                            {day.dayNum}
+                        <td className="py-1.5 px-1 text-center">
+                          <div className="flex flex-col items-center justify-center">
+                            <span
+                              className={`inline-flex items-center justify-center w-6 h-6 rounded-[5px] text-xs font-mono font-semibold tabular-nums ${
+                                isToday
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {day.dayNum}
+                            </span>
+                            <span className="text-[9px] text-slate-500 dark:text-slate-400 truncate max-w-[66px]">
+                              {day.hijri ? day.hijri.split(' ').slice(0, 2).join(' ') : ''}
+                            </span>
                           </div>
                         </td>
                         <td

@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Share } from '@capacitor/share';
 import {
   askIslamicQuestion,
   askIslamicQuestionStream,
@@ -9,11 +8,14 @@ import {
 import {
   Send, Loader2, MessageCircle, Trash2, ChevronLeft, User, Bot,
   RefreshCcw, Copy, Check, Share2, BookOpen, Clock, Coins, Hand, X, ChevronRight, AppIcon,
-  Flag, AlertTriangle
+  Flag, AlertTriangle, Pin, Plus, History, ArrowRight
 } from './Icons';
 import { useApp } from '../contexts/AppContext';
-import { PortalDialog } from './PortalOverlay';
+import { PortalDialog, PortalSheet } from './PortalOverlay';
 import { launchExternalUri } from '../services/ratingService';
+import { AppTab } from '../types';
+import { copyTextToClipboard } from '../utils/appHelpers';
+import { openShareSheet } from '../services/shareService';
 
 interface GeminiAssistantProps {
   onBack: () => void;
@@ -25,6 +27,21 @@ interface TopicCardConfig {
   subtitle: string;
   icon: React.ElementType;
   questions: string[];
+}
+
+interface ConversationThread {
+  id: string;
+  title: string;
+  topic: string | null;
+  messages: AssistantChatMessage[];
+  updatedAt: number;
+}
+
+interface PinnedNote {
+  id: string;
+  title: string;
+  text: string;
+  createdAt: number;
 }
 
 const TOPIC_CARDS: TopicCardConfig[] = [
@@ -79,6 +96,8 @@ const TOPIC_CARDS: TopicCardConfig[] = [
 ];
 
 const CHAT_STORAGE_KEY = 'gemini_chat_data';
+const THREADS_STORAGE_KEY = 'gemini_threads_v1';
+const PINNED_NOTES_KEY = 'gemini_pinned_notes_v1';
 const CHAT_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface ParsedResponseParts {
@@ -103,28 +122,96 @@ const parseResponseText = (rawText: string): ParsedResponseParts => {
   return { bodyLines, citationLine };
 };
 
+const detectInAppShortcuts = (text: string): Array<{ tab: AppTab; label: string }> => {
+  const lower = text.toLocaleLowerCase('tr-TR');
+  const links: Array<{ tab: AppTab; label: string }> = [];
+  if (lower.includes('kaza namaz') || lower.includes('kaza oru')) {
+    links.push({ tab: AppTab.KAZA, label: 'Kaza Takibi' });
+  }
+  if (lower.includes('zekât') || lower.includes('zekat') || lower.includes('nisap') || lower.includes('fitre')) {
+    links.push({ tab: AppTab.ZAKAT, label: 'Zekât Hesapla' });
+  }
+  if (lower.includes('kıble') || lower.includes('kâbe')) {
+    links.push({ tab: AppTab.QIBLA, label: 'Kıble Bulucu' });
+  }
+  if (lower.includes('dua') || lower.includes('istiğfar')) {
+    links.push({ tab: AppTab.DUA, label: 'Dualar' });
+  }
+  if (lower.includes('tesbih') || lower.includes('zikir') || lower.includes('salavat')) {
+    links.push({ tab: AppTab.ZIKIR, label: 'Zikirmatik' });
+  }
+  if (lower.includes('sure') || lower.includes('ayet')) {
+    links.push({ tab: AppTab.QURAN, label: "Kur'an-ı Kerim" });
+  }
+  return links.slice(0, 3);
+};
+
+const readThreads = (): ConversationThread[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (t): t is ConversationThread =>
+        t && typeof t.id === 'string' && typeof t.title === 'string' && Array.isArray(t.messages)
+    );
+  } catch {
+    return [];
+  }
+};
+
+const readPinnedNotes = (): PinnedNote[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PINNED_NOTES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (n): n is PinnedNote => n && typeof n.id === 'string' && typeof n.text === 'string'
+    );
+  } catch {
+    return [];
+  }
+};
+
 export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
   const [chatInput, setChatInput] = useState('');
   const [messages, setMessages] = useState<AssistantChatMessage[]>([]);
   const [selectedTopicId, setSelectedTopicId] = useState<string>('namaz');
   const [activeTopicLabel, setActiveTopicLabel] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => `th_${Date.now()}`);
+  const [threads, setThreads] = useState<ConversationThread[]>(() => readThreads());
+  const [pinnedNotes, setPinnedNotes] = useState<PinnedNote[]>(() => readPinnedNotes());
+
   const [loading, setLoading] = useState(false);
   const [lastUserMessage, setLastUserMessage] = useState('');
   const [showRetry, setShowRetry] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [sharedIdx, setSharedIdx] = useState<number | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [showClearModal, setShowClearModal] = useState(false);
+  const [showThreadsSheet, setShowThreadsSheet] = useState(false);
+  const [showNotesSheet, setShowNotesSheet] = useState(false);
 
-  const { isKeyboardOpen, registerBackHandler, vibrationEnabled } = useApp();
+  const { isKeyboardOpen, registerBackHandler, vibrationEnabled, setActiveTab } = useApp();
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
+  const shouldUpdateThreadRef = useRef(false);
+  const pinnedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      if (pinnedTimerRef.current !== null) {
+        window.clearTimeout(pinnedTimerRef.current);
+        pinnedTimerRef.current = null;
+      }
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
     };
@@ -138,12 +225,16 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
           messages?: AssistantChatMessage[];
           timestamp?: number;
           topic?: string | null;
+          threadId?: string;
         };
         if (
           Array.isArray(parsed.messages) &&
           typeof parsed.timestamp === 'number' &&
           Date.now() - parsed.timestamp < CHAT_TTL_MS
         ) {
+          if (typeof parsed.threadId === 'string' && parsed.threadId.trim()) {
+            setActiveThreadId(parsed.threadId);
+          }
           setMessages(parsed.messages);
           if (parsed.topic) setActiveTopicLabel(parsed.topic);
           const lastUserMsg = [...parsed.messages].reverse().find((m) => m.role === 'user');
@@ -158,7 +249,7 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
   }, []);
 
   useEffect(() => {
-    if (messages.length > 0) {
+    if (messages.length > 0 && !loading) {
       try {
         localStorage.setItem(
           CHAT_STORAGE_KEY,
@@ -166,13 +257,41 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
             messages,
             timestamp: Date.now(),
             topic: activeTopicLabel,
+            threadId: activeThreadId,
           })
         );
+
+        if (shouldUpdateThreadRef.current) {
+          shouldUpdateThreadRef.current = false;
+          const firstUser = messages.find((m) => m.role === 'user');
+          const threadTitle = (firstUser?.text || activeTopicLabel || 'Sohbet').slice(0, 60);
+          setThreads((prev) => {
+            const rest = prev.filter((t) => t.id !== activeThreadId);
+            const updated: ConversationThread = {
+              id: activeThreadId,
+              title: threadTitle,
+              topic: activeTopicLabel,
+              messages: messages.slice(-20),
+              updatedAt: Date.now()
+            };
+            const next = [updated, ...rest].slice(0, 25);
+            localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(next));
+            return next;
+          });
+        }
       } catch {
         // Storage unavailable
       }
     }
-  }, [messages, activeTopicLabel]);
+  }, [messages, activeTopicLabel, activeThreadId, loading]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PINNED_NOTES_KEY, JSON.stringify(pinnedNotes.slice(0, 60)));
+    } catch {
+      // Storage unavailable
+    }
+  }, [pinnedNotes]);
 
   useEffect(() => {
     const scrollToBottom = () => {
@@ -195,17 +314,97 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
   }, [chatInput]);
 
   useEffect(() => {
-    if (!showClearModal) return;
     return registerBackHandler('assistant-modal', () => {
-      setShowClearModal(false);
-      return true;
+      if (showClearModal) {
+        setShowClearModal(false);
+        return true;
+      }
+      if (showThreadsSheet) {
+        setShowThreadsSheet(false);
+        return true;
+      }
+      if (showNotesSheet) {
+        setShowNotesSheet(false);
+        return true;
+      }
+      return false;
     });
-  }, [showClearModal, registerBackHandler]);
+  }, [showClearModal, showThreadsSheet, showNotesSheet, registerBackHandler]);
+
+  const startNewThread = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    localStorage.removeItem(CHAT_STORAGE_KEY);
+    setActiveThreadId(`th_${Date.now()}`);
+    setMessages([]);
+    setLastUserMessage('');
+    setActiveTopicLabel(null);
+    setLoading(false);
+    setShowRetry(false);
+    setShowThreadsSheet(false);
+  };
+
+  const openThread = (thread: ConversationThread) => {
+    streamAbortRef.current?.abort();
+    setActiveThreadId(thread.id);
+    setMessages(thread.messages);
+    setActiveTopicLabel(thread.topic);
+    const lastU = [...thread.messages].reverse().find((m) => m.role === 'user');
+    setLastUserMessage(lastU?.text || '');
+    setLoading(false);
+    setShowRetry(false);
+    setShowThreadsSheet(false);
+  };
+
+  const deleteThread = (id: string) => {
+    setThreads((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      try {
+        localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (id === activeThreadId) {
+      startNewThread();
+    }
+  };
+
+  const togglePinMessage = (answerText: string, idx: number) => {
+    const cleaned = answerText.replace(/\*\*/g, '').trim();
+    const alreadyPinned = pinnedNotes.some((n) => n.text === cleaned);
+    if (alreadyPinned) {
+      setPinnedNotes((prev) => prev.filter((n) => n.text !== cleaned));
+      setPinnedIdx((prev) => (prev === idx ? null : prev));
+      if (vibrationEnabled && navigator.vibrate) navigator.vibrate(15);
+      return;
+    }
+
+    const firstQuestion = messages
+      .slice(0, idx)
+      .reverse()
+      .find((m) => m.role === 'user')?.text;
+    const note: PinnedNote = {
+      id: `note_${Date.now()}`,
+      title: (firstQuestion || activeTopicLabel || 'Sabitlenen Not').slice(0, 70),
+      text: cleaned,
+      createdAt: Date.now()
+    };
+    setPinnedNotes((prev) => [note, ...prev].slice(0, 60));
+    setPinnedIdx(idx);
+    if (pinnedTimerRef.current !== null) {
+      window.clearTimeout(pinnedTimerRef.current);
+    }
+    pinnedTimerRef.current = window.setTimeout(() => setPinnedIdx((prev) => (prev === idx ? null : prev)), 1800);
+    if (vibrationEnabled && navigator.vibrate) navigator.vibrate(25);
+  };
 
   const sendMessage = async (text: string, isRetry = false, topicOverride?: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
 
+    shouldUpdateThreadRef.current = true;
     streamAbortRef.current?.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
@@ -328,29 +527,23 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
   };
 
   const handleCopyMessage = async (text: string, idx: number) => {
-    try {
-      await navigator.clipboard?.writeText(text.replace(/\*\*/g, ''));
+    const ok = await copyTextToClipboard(text.replace(/\*\*/g, ''));
+    if (ok) {
       setCopiedIdx(idx);
       setTimeout(() => {
         setCopiedIdx((prev) => (prev === idx ? null : prev));
       }, 1600);
-    } catch {
-      // Clipboard unavailable
     }
   };
 
   const handleShareMessage = async (text: string, idx: number) => {
     const cleanText = `${text.replace(/\*\*/g, '')}\n\n— Mümin Rehberi Dini Asistan`;
-    try {
-      await Share.share({
-        title: 'Mümin Rehberi — Dini Asistan',
-        text: cleanText,
-        dialogTitle: 'Yanıtı Paylaş',
-      });
-    } catch (err: any) {
-      const msg = String(err?.message || err || '').toLowerCase();
-      if (msg.includes('cancel') || msg.includes('abort')) return;
-      await handleCopyMessage(cleanText, idx);
+    const status = await openShareSheet({
+      title: 'Mümin Rehberi — Dini Asistan',
+      text: cleanText,
+      subtitle: 'Dini Asistan Yanıtı',
+    });
+    if (status === 'copied' || status === 'shared') {
       setSharedIdx(idx);
       setTimeout(() => {
         setSharedIdx((prev) => (prev === idx ? null : prev));
@@ -421,26 +614,57 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
           </h2>
         </div>
 
-        {messages.length > 0 ? (
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowNotesSheet(true)}
+            aria-label="Sabitlenen notlar"
+            className="min-w-[40px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-warm-100 dark:hover:bg-slate-900 relative"
+          >
+            <AppIcon icon={Pin} size={17} />
+            {pinnedNotes.length > 0 && (
+              <span className="absolute top-2 right-1.5 w-2 h-2 rounded-full bg-emerald-600" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowThreadsSheet(true)}
+            aria-label="Sohbet arşivi"
+            className="min-w-[40px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-warm-100 dark:hover:bg-slate-900"
+          >
+            <AppIcon icon={History} size={17} />
+          </button>
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={startNewThread}
+              aria-label="Yeni sohbet"
+              className="min-w-[40px] min-h-[44px] rounded-[8px] flex items-center justify-center text-emerald-700 dark:text-emerald-400 hover:bg-warm-100 dark:hover:bg-slate-900"
+            >
+              <AppIcon icon={Plus} size={18} />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Visible AI Accuracy Disclaimer */}
+      <div className="px-4 py-2 bg-amber-50/95 dark:bg-amber-950/35 border-b border-amber-200/80 dark:border-amber-800/50 flex items-start justify-between gap-2 shrink-0">
+        <div className="flex items-start gap-2 min-w-0">
+          <AppIcon icon={AlertTriangle} size={14} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+          <p className="text-[11px] text-amber-950 dark:text-amber-100 leading-snug">
+            Yapay zeka hata yapabilir; ayet/hadis kaynaklarını ve önemli dini hükümleri bir âlime danışarak doğrulayın.
+          </p>
+        </div>
+        {messages.length > 0 && (
           <button
             type="button"
             onClick={() => setShowClearModal(true)}
             aria-label="Sohbeti temizle"
-            className="min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all shrink-0"
+            className="text-rose-600 dark:text-rose-400 shrink-0 p-1"
           >
-            <AppIcon icon={Trash2} size={18} />
+            <AppIcon icon={Trash2} size={14} />
           </button>
-        ) : (
-          <div className="w-11 shrink-0" />
         )}
-      </header>
-
-      {/* Visible AI Accuracy Disclaimer */}
-      <div className="px-4 py-2 bg-amber-50/95 dark:bg-amber-950/35 border-b border-amber-200/80 dark:border-amber-800/50 flex items-start gap-2 shrink-0">
-        <AppIcon icon={AlertTriangle} size={14} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-        <p className="text-[11px] text-amber-950 dark:text-amber-100 leading-snug">
-          Yapay zeka hata yapabilir; ayet/hadis kaynaklarını ve önemli dini hükümleri bir âlime danışarak doğrulayın.
-        </p>
       </div>
 
       {/* Main Chat Container */}
@@ -451,7 +675,6 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
         >
           {messages.length === 0 ? (
             <div className="space-y-4 pb-2">
-              {/* Zero-State Editorial Welcome */}
               <div className="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[14px] p-5 border border-limestone-200/10 dark:border-slate-800 arch-soft-shadow text-center">
                 <div className="w-12 h-12 mx-auto rounded-[10px] bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 flex items-center justify-center border border-emerald-600/15 mb-3">
                   <AppIcon icon={MessageCircle} size={24} />
@@ -464,7 +687,6 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                 </p>
               </div>
 
-              {/* 2x2 Topic Cards */}
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
                   Konu Başlıkları
@@ -510,7 +732,6 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                 </div>
               </div>
 
-              {/* Curated Questions for Selected Topic */}
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
                   {activeTopic.title} · Örnek Sorular
@@ -561,6 +782,11 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                   msg.role === 'model' && msg.text.trim() !== ''
                     ? parseResponseText(msg.text)
                     : null;
+
+                const shortcuts =
+                  msg.role === 'model' && msg.text.trim() !== '' && !(loading && idx === messages.length - 1)
+                    ? detectInAppShortcuts(msg.text)
+                    : [];
 
                 return (
                   <div
@@ -621,6 +847,23 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                             </div>
                           )}
 
+                          {/* Smart In-App Navigation Shortcuts */}
+                          {shortcuts.length > 0 && (
+                            <div className="mt-3 flex flex-wrap gap-1.5">
+                              {shortcuts.map((sc) => (
+                                <button
+                                  key={sc.tab}
+                                  type="button"
+                                  onClick={() => setActiveTab(sc.tab)}
+                                  className="min-h-[34px] px-2.5 py-1 rounded-[8px] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center gap-1 active:scale-95 transition-transform"
+                                >
+                                  <span>{sc.label}</span>
+                                  <AppIcon icon={ArrowRight} size={12} />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
                           {!(loading && idx === messages.length - 1) && (
                             <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                               {idx === messages.length - 1 && showRetry ? (
@@ -633,29 +876,44 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                                   <span>Yeniden Dene</span>
                                 </button>
                               ) : (
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1">
                                   <button
                                     type="button"
                                     onClick={() => handleCopyMessage(msg.text, idx)}
-                                    className="min-h-[36px] px-2.5 py-1 rounded-[8px] flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
+                                    className="min-h-[36px] px-2 py-1 rounded-[8px] flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
                                   >
-                                    {copiedIdx === idx ? (
-                                      <>
-                                        <AppIcon icon={Check} size={13} className="text-emerald-600 dark:text-emerald-400" />
-                                        <span className="text-emerald-700 dark:text-emerald-400">Kopyalandı</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <AppIcon icon={Copy} size={13} />
-                                        <span>Kopyala</span>
-                                      </>
-                                    )}
+                                    <AppIcon
+                                      icon={copiedIdx === idx ? Check : Copy}
+                                      size={13}
+                                      className={copiedIdx === idx ? 'text-emerald-600 dark:text-emerald-400' : ''}
+                                    />
+                                    <span>{copiedIdx === idx ? 'Kopyalandı' : 'Kopyala'}</span>
                                   </button>
+
+                                  {(() => {
+                                    const isPinned =
+                                      pinnedIdx === idx ||
+                                      pinnedNotes.some((n) => n.text === msg.text.replace(/\*\*/g, '').trim());
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => togglePinMessage(msg.text, idx)}
+                                        className="min-h-[36px] px-2 py-1 rounded-[8px] flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
+                                      >
+                                        <AppIcon
+                                          icon={isPinned ? Check : Pin}
+                                          size={13}
+                                          className={isPinned ? 'text-emerald-600 dark:text-emerald-400' : ''}
+                                        />
+                                        <span>{isPinned ? 'Sabitlendi' : 'Sabitle'}</span>
+                                      </button>
+                                    );
+                                  })()}
 
                                   <button
                                     type="button"
                                     onClick={() => handleShareMessage(msg.text, idx)}
-                                    className="min-h-[36px] px-2.5 py-1 rounded-[8px] flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
+                                    className="min-h-[36px] px-2 py-1 rounded-[8px] flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
                                   >
                                     <AppIcon icon={sharedIdx === idx ? Check : Share2} size={13} />
                                     <span>{sharedIdx === idx ? 'Hazır' : 'Paylaş'}</span>
@@ -665,7 +923,7 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                                     type="button"
                                     onClick={() => handleReportMessage(msg.text, idx)}
                                     aria-label="Yanıtı bildir"
-                                    className="min-h-[36px] px-2.5 py-1 rounded-[8px] flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
+                                    className="min-h-[36px] px-2 py-1 rounded-[8px] flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-warm-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
                                   >
                                     <AppIcon icon={Flag} size={13} />
                                     <span>Bildir</span>
@@ -689,7 +947,7 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
                                 onClick={() => sendMessage('Bu konuyla ilgili ayet ve hadis kaynaklarını paylaşır mısın?')}
                                 className="min-h-[34px] px-2.5 py-1 rounded-[7px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 active:scale-95 transition-transform"
                               >
-                                Delil & kaynak ekle
+                                Delil &amp; kaynak ekle
                               </button>
                             </div>
                           )}
@@ -748,6 +1006,139 @@ export const GeminiAssistant: React.FC<GeminiAssistantProps> = ({ onBack }) => {
           </form>
         </div>
       </div>
+
+      {/* Threads Archive Sheet */}
+      <PortalSheet
+        isOpen={showThreadsSheet}
+        onClose={() => setShowThreadsSheet(false)}
+        maxWidthClass="max-w-[480px] sm:max-w-[540px]"
+        heightClass="max-h-[min(85dvh,calc(var(--vvh,100dvh)-16px))]"
+        ariaLabel="Sohbet Arşivi"
+      >
+        <div className="px-5 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+          <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
+              Konuşma Arşivi
+            </h3>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={startNewThread}
+                className="min-h-[38px] px-3 rounded-[8px] bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1"
+              >
+                <AppIcon icon={Plus} size={14} /> Yeni Sohbet
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowThreadsSheet(false)}
+                aria-label="Kapat"
+                className="min-w-[40px] min-h-[40px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300"
+              >
+                <AppIcon icon={X} size={18} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-2.5">
+          {threads.length === 0 ? (
+            <div className="text-center py-10 text-xs text-slate-500 dark:text-slate-400">
+              Henüz kayıtlı sohbet geçmişi bulunmuyor.
+            </div>
+          ) : (
+            threads.map((t) => (
+              <div
+                key={t.id}
+                className={`p-3 rounded-[10px] border flex items-center justify-between gap-2 ${
+                  t.id === activeThreadId
+                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/40'
+                    : 'bg-warm-100/70 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-700/70'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => openThread(t)}
+                  className="flex-1 min-w-0 text-left"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {t.title}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {t.messages.length} mesaj · {new Date(t.updatedAt).toLocaleDateString('tr-TR')}
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteThread(t.id)}
+                  aria-label="Sohbeti sil"
+                  className="min-w-[36px] min-h-[36px] rounded-[7px] flex items-center justify-center text-rose-600 dark:text-rose-400"
+                >
+                  <AppIcon icon={Trash2} size={15} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </PortalSheet>
+
+      {/* Pinned Notes Sheet */}
+      <PortalSheet
+        isOpen={showNotesSheet}
+        onClose={() => setShowNotesSheet(false)}
+        maxWidthClass="max-w-[480px] sm:max-w-[540px]"
+        heightClass="max-h-[min(85dvh,calc(var(--vvh,100dvh)-16px))]"
+        ariaLabel="Sabitlenen Notlar"
+      >
+        <div className="px-5 pt-3 pb-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+          <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 truncate">
+              Sabitlenen Notlar ({pinnedNotes.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowNotesSheet(false)}
+              aria-label="Kapat"
+              className="min-w-[40px] min-h-[40px] rounded-[8px] bg-warm-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300"
+            >
+              <AppIcon icon={X} size={18} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 py-4 space-y-3">
+          {pinnedNotes.length === 0 ? (
+            <div className="text-center py-10 text-xs text-slate-500 dark:text-slate-400">
+              Önemli bulduğunuz yanıtları &quot;Sabitle&quot; butonuna dokunarak burada saklayabilirsiniz.
+            </div>
+          ) : (
+            pinnedNotes.map((note) => (
+              <div
+                key={note.id}
+                className="p-3.5 rounded-[10px] bg-warm-100/80 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                    {note.title}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPinnedNotes((prev) => prev.filter((n) => n.id !== note.id))}
+                    aria-label="Notu sil"
+                    className="text-rose-600 dark:text-rose-400 p-1 shrink-0"
+                  >
+                    <AppIcon icon={Trash2} size={14} />
+                  </button>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                  {note.text}
+                </p>
+              </div>
+            ))
+          )}
+        </div>
+      </PortalSheet>
 
       {/* Clear Confirmation Modal */}
       <PortalDialog

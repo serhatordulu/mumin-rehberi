@@ -22,6 +22,7 @@ interface AppContextType {
     location: LocationState;
     recentLocations: SavedLocationEntry[];
     refreshLocation: () => void;
+    requestLocationPermission: () => Promise<{ status: 'granted' | LocationIssueReason; locationName?: string }>;
     setManualLocation: (city: City, district: string, diyanetDistrictId?: string) => Promise<boolean>;
     selectRecentLocation: (entry: SavedLocationEntry) => void;
     locationPickerOpen: boolean;
@@ -211,7 +212,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const interval = setInterval(() => {
                 const currentHour = new Date().getHours();
                 applyTheme(currentHour >= 19 || currentHour < 6);
-            }, 60000 * 60);
+            }, 60000);
             return () => clearInterval(interval);
         } else {
             applyTheme(themeMode === 'dark');
@@ -479,6 +480,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
     }, [saveAndApplyLocation, handleLocationFailure]);
 
+    const requestLocationPermission = useCallback(async (): Promise<{
+        status: 'granted' | LocationIssueReason;
+        locationName?: string;
+    }> => {
+        const reqId = ++locationRequestIdRef.current;
+        try {
+            localStorage.setItem('location_permission_requested', 'true');
+        } catch {
+            // Storage unavailable
+        }
+
+        if (!navigator.geolocation) {
+            setLocation(prev => ({
+                ...prev,
+                name: prev.coords ? prev.name : "İstanbul (Merkez)",
+                city: prev.coords ? prev.city : "İstanbul",
+                district: prev.coords ? prev.district : "İstanbul (Merkez)",
+                diyanetCityId: prev.coords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
+                diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
+                coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
+                loading: false,
+                error: 'Cihazınız konum özelliğini desteklemiyor. Şehrinizi aşağıdan seçebilirsiniz.',
+                issue: 'unsupported',
+                isFallback: !prev.coords || prev.isFallback
+            }));
+            return { status: 'unsupported' };
+        }
+
+        setLocation(prev => ({ ...prev, loading: true, error: null, issue: null }));
+
+        return await new Promise((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+                async (position) => {
+                    if (reqId !== locationRequestIdRef.current) {
+                        resolve({ status: 'granted' });
+                        return;
+                    }
+                    const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+                    const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
+                    if (reqId !== locationRequestIdRef.current) {
+                        resolve({ status: 'granted', locationName: resolved.name });
+                        return;
+                    }
+                    saveAndApplyLocation({
+                        ...resolved,
+                        coords,
+                        loading: false,
+                        error: null,
+                        issue: null,
+                        isFallback: false
+                    });
+                    resolve({ status: 'granted', locationName: resolved.name });
+                },
+                (err) => {
+                    const { reason, message } = mapGeolocationError(err);
+                    if (reqId === locationRequestIdRef.current) {
+                        setLocation(prev => ({
+                            ...prev,
+                            name: prev.coords ? prev.name : "İstanbul (Merkez)",
+                            city: prev.coords ? prev.city : "İstanbul",
+                            district: prev.coords ? prev.district : "İstanbul (Merkez)",
+                            diyanetCityId: prev.coords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
+                            diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
+                            coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
+                            loading: false,
+                            error: message,
+                            issue: reason,
+                            isFallback: !prev.coords || prev.isFallback
+                        }));
+                    }
+                    resolve({ status: reason });
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        });
+    }, [saveAndApplyLocation]);
+
     const setManualLocation = useCallback(async (city: City, district: string, diyanetDistrictId?: string) => {
         const reqId = ++locationRequestIdRef.current;
         setLocation(prev => ({ ...prev, loading: true, error: null }));
@@ -678,7 +756,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 getUserLocation(true);
             }
         } else {
-            getUserLocation(true);
+            let onboardingDone = false;
+            try {
+                onboardingDone = localStorage.getItem('has_seen_onboarding') === 'true';
+            } catch {
+                onboardingDone = false;
+            }
+            if (onboardingDone) {
+                getUserLocation(true);
+            } else {
+                setLocation({
+                    name: "İstanbul (Merkez)",
+                    city: "İstanbul",
+                    district: "İstanbul (Merkez)",
+                    diyanetCityId: DEFAULT_ISTANBUL_CITY_ID,
+                    diyanetDistrictId: DEFAULT_ISTANBUL_DISTRICT_ID,
+                    coords: { latitude: 41.0082, longitude: 28.9784 },
+                    loading: false,
+                    error: null,
+                    issue: null,
+                    isFallback: true
+                });
+            }
         }
     }, [getUserLocation, saveAndApplyLocation]);
 
@@ -697,6 +796,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         location,
         recentLocations,
         refreshLocation,
+        requestLocationPermission,
         setManualLocation,
         selectRecentLocation,
         locationPickerOpen,
@@ -719,6 +819,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         location,
         recentLocations,
         refreshLocation,
+        requestLocationPermission,
         setManualLocation,
         selectRecentLocation,
         locationPickerOpen,

@@ -23,6 +23,7 @@ import {
     BarChart3,
     ChevronRight,
     Bell,
+    Volume2,
     Download,
     Upload
 } from './Icons';
@@ -31,14 +32,31 @@ import { IslamicInfographics } from './IslamicInfographics';
 import { DailyWorshipSummary } from './DailyWorshipSummary';
 import { useApp } from '../contexts/AppContext';
 import { PortalDialog, PortalSheet } from './PortalOverlay';
-import { NotificationService } from '../services/notificationService';
-import { exportUserDataBackup, restoreUserDataFromJson } from '../services/backupService';
+import {
+    NotificationService,
+    NOTIFICATION_VOLUME_OPTIONS,
+    NotificationVolumeLevel,
+    getNotificationVolumeLevel,
+    setNotificationVolumeLevelPref,
+    previewNotificationVolume,
+} from '../services/notificationService';
+import { resyncSevenDayPrayerAlarms } from '../services/prayerAlarmService';
+import {
+    exportUserDataBackup,
+    restoreUserDataFromJson,
+    getLastBackupAt,
+    shouldRemindMonthlyBackup,
+} from '../services/backupService';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
     RANKS,
     UserStats,
     DailyTaskItem as Task,
     syncDailyLoginStreak,
     ensureTodayDailyTasks,
+    refreshRemainingDailyTasks,
+    recordReadingActivity,
+    getUserStats,
     resetAllUserStats,
     emitStatsUpdated,
 } from '../services/statsService';
@@ -95,12 +113,20 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
     const [dailyEngagementEnabled, setDailyEngagementEnabled] = useState<boolean>(() =>
         NotificationService.isDailyEngagementEnabled()
     );
+    const [notificationVolume, setNotificationVolume] = useState<NotificationVolumeLevel>(() =>
+        getNotificationVolumeLevel()
+    );
     const [isTogglingEngagement, setIsTogglingEngagement] = useState(false);
     const [feedbackDialog, setFeedbackDialog] = useState<{ title: string; message: string; isError?: boolean } | null>(null);
+    const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => getLastBackupAt());
+    const [showBackupReminder, setShowBackupReminder] = useState<boolean>(() => shouldRemindMonthlyBackup());
     const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         loadData();
+        const handleVolSync = () => setNotificationVolume(getNotificationVolumeLevel());
+        window.addEventListener('notification-volume-changed', handleVolSync);
+        return () => window.removeEventListener('notification-volume-changed', handleVolSync);
     }, []);
 
     useEffect(() => {
@@ -156,7 +182,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
         ? ((stats.xp - currentLevel.minXp) / (nextLevel.minXp - currentLevel.minXp)) * 100
         : 100;
 
-    const totalDaysActive = (stats as any).totalDaysActive || 1;
+    const totalDaysActive = stats.totalDaysActive || 1;
     const prayerPercentage = Math.min(100, Math.round((stats.totalPrayers / (totalDaysActive * 5)) * 100));
 
     const earnedBadgesCount = ALL_BADGES.filter((b) => b.condition(stats)).length;
@@ -165,10 +191,9 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
         if (typeof window === 'undefined') return;
         if (vibrationEnabled && navigator.vibrate) navigator.vibrate(50);
 
-        const newStats = { ...stats, pagesRead: (stats.pagesRead || 0) + 1 };
-        setStats(newStats);
-        localStorage.setItem('user_stats', JSON.stringify(newStats));
-        emitStatsUpdated();
+        recordReadingActivity('quran', 1);
+        setStats(getUserStats());
+        setTasks(ensureTodayDailyTasks(false));
     };
 
     const handleToggleDailyEngagement = async () => {
@@ -204,6 +229,8 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
     const handleBackupExport = async () => {
         try {
             const res = await exportUserDataBackup();
+            setLastBackupAt(getLastBackupAt());
+            setShowBackupReminder(false);
             if (vibrationEnabled && navigator.vibrate) navigator.vibrate(25);
             setFeedbackDialog({
                 title: 'Yedek Hazır',
@@ -250,8 +277,12 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                 setVibrationEnabled(result.data.vibration_enabled !== 'false');
             }
             setDailyEngagementEnabled(NotificationService.isDailyEngagementEnabled());
+            setNotificationVolume(getNotificationVolumeLevel());
             if (isNativePlatform && result.data.custom_duas_v1) {
                 syncCustomDuaReminders(loadCustomDuas(), false).catch(() => {});
+            }
+            if (isNativePlatform) {
+                resyncSevenDayPrayerAlarms().catch(() => {});
             }
             loadData();
             emitStatsUpdated();
@@ -472,10 +503,9 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                         </h3>
                         <button
                             onClick={() => {
-                                localStorage.removeItem('tasks_date');
-                                loadData();
+                                setTasks(refreshRemainingDailyTasks());
                             }}
-                            aria-label="Rutini yenile"
+                            aria-label="Tamamlanmamış görevleri değiştir"
                             className="min-w-[44px] min-h-[44px] rounded-[8px] bg-warm-50/95 dark:bg-slate-900/95 limestone-surface border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow flex items-center justify-center text-slate-500 hover:text-emerald-600 transition-colors"
                         >
                             <RotateCcw size={16} />
@@ -635,16 +665,85 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                         </button>
                     </div>
 
+                    {/* Bildirim Sesi Seviyesi (Sistem Bildirim Sesi) */}
+                    <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[10px] p-4 border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow space-y-3">
+                        <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0">
+                                <div className="w-10 h-10 bg-emerald-50 dark:bg-emerald-900/25 text-emerald-700 dark:text-emerald-400 rounded-[8px] flex items-center justify-center shrink-0">
+                                    <Volume2 size={18} />
+                                </div>
+                                <div className="min-w-0">
+                                    <h3 className="font-display font-medium text-sm text-slate-900 dark:text-slate-100">
+                                        Bildirim Sesi Seviyesi
+                                    </h3>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                                        Cihazınızın varsayılan bildirim sesi kullanılır
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => previewNotificationVolume(notificationVolume)}
+                                aria-label="Bildirim sesini test et"
+                                className="min-w-[38px] min-h-[36px] rounded-[7px] bg-warm-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0"
+                            >
+                                <Volume2 size={15} />
+                            </button>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                            {NOTIFICATION_VOLUME_OPTIONS.map((opt) => {
+                                const isSelected = notificationVolume === opt.id;
+                                return (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setNotificationVolumeLevelPref(opt.id);
+                                            setNotificationVolume(opt.id);
+                                            previewNotificationVolume(opt.id);
+                                            if (isNativePlatform) {
+                                                resyncSevenDayPrayerAlarms().catch(() => {});
+                                                NotificationService.scheduleDailyEngagementNotifications(false).catch(() => {});
+                                                NotificationService.reschedulePendingHolidayNotifications().catch(() => {});
+                                                syncCustomDuaReminders(loadCustomDuas(), false).catch(() => {});
+                                            }
+                                        }}
+                                        className={`min-h-[40px] px-2 rounded-[8px] border text-xs font-semibold transition-colors ${
+                                            isSelected
+                                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                                : 'bg-warm-100/70 dark:bg-slate-800 border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* PWA Cihaza Kur */}
+                    <PWAInstallButton variant="card" />
+
                     {/* Verilerimi Yedekle / Yedekten Geri Yükle */}
                     <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface rounded-[10px] p-4 border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow space-y-3">
-                        <div>
-                            <h3 className="font-display font-medium text-sm text-slate-900 dark:text-slate-100">
-                                Veri Yedekleme ve Geri Yükleme
-                            </h3>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                                Kaza, zikir, ibadet istatistikleri ve ayarlarınızı JSON dosyası olarak saklayın.
-                            </p>
+                        <div className="flex items-start justify-between gap-2">
+                            <div>
+                                <h3 className="font-display font-medium text-sm text-slate-900 dark:text-slate-100">
+                                    Veri Yedekleme ve Geri Yükleme
+                                </h3>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                    Kaza, zikir, yer imleri, notlar ve tüm ayarlarınızı JSON dosyası olarak saklayın.
+                                    {lastBackupAt ? ` Son yedek: ${new Date(lastBackupAt).toLocaleDateString('tr-TR')}.` : ''}
+                                </p>
+                            </div>
                         </div>
+
+                        {showBackupReminder && (
+                            <div className="px-3 py-2 rounded-[8px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-200">
+                                Düzenli aylık yedekleme önerilir — verilerinizi güvende tutmak için yedek alabilirsiniz.
+                            </div>
+                        )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <button

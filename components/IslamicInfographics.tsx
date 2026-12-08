@@ -1,5 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { BarChart3, PieChart, ChevronLeft, Calendar, Zap, Target, TrendingUp, Award, Check, BookOpen } from './Icons';
+import {
+    BarChart3,
+    PieChart,
+    ChevronLeft,
+    Calendar,
+    Zap,
+    Target,
+    TrendingUp,
+    Award,
+    Check,
+    BookOpen,
+    Share2,
+    Activity
+} from './Icons';
+import { getLocalDateKey } from '../services/hatimService';
+import { openShareSheet } from '../services/shareService';
 
 interface IslamicInfographicsProps {
     onBack: () => void;
@@ -13,6 +28,51 @@ const safeParseJson = <T,>(raw: string | null, fallback: T): T => {
     } catch {
         return fallback;
     }
+};
+
+const readCombinedDailyScore = (dateObj: Date, zikirHistoryMap: Record<string, number>): { prayers: number; zikir: number; score: number } => {
+    const dateStr = dateObj.toDateString();
+    const keyStr = getLocalDateKey(dateObj);
+
+    let prayers = 0;
+    try {
+        const saved = localStorage.getItem(`completed_prayers_${dateStr}`);
+        const parsed = safeParseJson<unknown>(saved, []);
+        if (Array.isArray(parsed)) prayers = Math.min(5, parsed.length);
+    } catch {
+        prayers = 0;
+    }
+
+    let zikir = zikirHistoryMap[keyStr] || 0;
+    try {
+        const dz = localStorage.getItem(`daily_zikir_${keyStr}`);
+        if (dz) {
+            const n = parseInt(dz, 10);
+            if (!Number.isNaN(n) && n > zikir) zikir = n;
+        }
+    } catch {
+        // ignore
+    }
+
+    const score = prayers + (zikir >= 33 ? 2 : zikir > 0 ? 1 : 0);
+    return { prayers, zikir, score };
+};
+
+const readZikirHistoryMap = (): Record<string, number> => {
+    const map: Record<string, number> = {};
+    try {
+        const raw = localStorage.getItem('zikir_history_v1');
+        if (!raw) return map;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [k, v] of Object.entries(parsed)) {
+                if (typeof v === 'number' && Number.isFinite(v)) map[k] = v;
+            }
+        }
+    } catch {
+        // ignore
+    }
+    return map;
 };
 
 const StatCard = ({
@@ -70,12 +130,12 @@ const PrayerHeatmap = () => {
                 }
                 const count = completedList.length;
 
-                let opacity = "opacity-15";
-                if (count === 1) opacity = "opacity-35";
-                if (count === 2) opacity = "opacity-55";
-                if (count === 3) opacity = "opacity-75";
-                if (count === 4) opacity = "opacity-90";
-                if (count === 5) opacity = "opacity-100";
+                let opacity = 'opacity-15';
+                if (count === 1) opacity = 'opacity-35';
+                if (count === 2) opacity = 'opacity-55';
+                if (count === 3) opacity = 'opacity-75';
+                if (count === 4) opacity = 'opacity-90';
+                if (count === 5) opacity = 'opacity-100';
 
                 tempDays.push({
                     date: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }),
@@ -102,7 +162,7 @@ const PrayerHeatmap = () => {
                         <Calendar size={18} />
                     </div>
                     <h3 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">
-                        Son 28 Gün İbadet Yoğunluğu
+                        Son 28 Gün Namaz Yoğunluğu
                     </h3>
                 </div>
                 {activeDay && (
@@ -143,6 +203,80 @@ const PrayerHeatmap = () => {
                     <div className="w-2.5 h-2.5 rounded-sm bg-emerald-600" />
                 </div>
                 <span>Çok</span>
+            </div>
+        </div>
+    );
+};
+
+const NinetyDayActivityGrid = () => {
+    const [cells, setCells] = useState<Array<{ dateLabel: string; prayers: number; zikir: number; score: number }>>([]);
+    const [selectedCell, setSelectedCell] = useState<number>(83);
+
+    useEffect(() => {
+        const load = () => {
+            const zMap = readZikirHistoryMap();
+            const list: Array<{ dateLabel: string; prayers: number; zikir: number; score: number }> = [];
+            for (let i = 83; i >= 0; i--) {
+                const d = new Date();
+                d.setDate(d.getDate() - i);
+                const info = readCombinedDailyScore(d, zMap);
+                list.push({
+                    dateLabel: d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }),
+                    ...info
+                });
+            }
+            setCells(list);
+            setSelectedCell(Math.max(0, list.length - 1));
+        };
+        load();
+        window.addEventListener('ibadet-stats-updated', load);
+        return () => window.removeEventListener('ibadet-stats-updated', load);
+    }, []);
+
+    const current = cells[selectedCell];
+
+    return (
+        <div className="bg-warm-50/95 dark:bg-slate-900/95 limestone-surface p-5 rounded-[10px] border border-limestone-200/10 dark:border-slate-800/80 arch-soft-shadow space-y-3">
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 bg-gold-500/15 text-gold-600 dark:text-gold-400 rounded-[7px] flex items-center justify-center shrink-0">
+                        <Activity size={18} />
+                    </div>
+                    <h3 className="font-display font-medium text-slate-900 dark:text-slate-100 text-sm truncate">
+                        12 Haftalık İbadet Takvimi
+                    </h3>
+                </div>
+                {current && (
+                    <span className="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {current.dateLabel}: {current.prayers}/5 namaz · {current.zikir} zikir
+                    </span>
+                )}
+            </div>
+
+            <div className="grid grid-cols-12 gap-1.5">
+                {cells.map((cell, idx) => {
+                    const bgClass =
+                        cell.score >= 6
+                            ? 'bg-emerald-600 dark:bg-emerald-400'
+                            : cell.score >= 4
+                                ? 'bg-emerald-500/75 dark:bg-emerald-500/75'
+                                : cell.score >= 2
+                                    ? 'bg-emerald-500/45 dark:bg-emerald-500/45'
+                                    : cell.score >= 1
+                                        ? 'bg-emerald-500/20 dark:bg-emerald-500/20'
+                                        : 'bg-warm-200 dark:bg-slate-800';
+                    return (
+                        <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setSelectedCell(idx)}
+                            aria-label={`${cell.dateLabel}: ${cell.prayers} vakit, ${cell.zikir} zikir`}
+                            className={`aspect-square rounded-[4px] ${bgClass} ${
+                                selectedCell === idx ? 'ring-2 ring-slate-900 dark:ring-white' : ''
+                            }`}
+                        />
+                    );
+                })}
             </div>
         </div>
     );
@@ -367,6 +501,8 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
         xp: 0,
         level: 1
     });
+    const [weeklySummary, setWeeklySummary] = useState({ prayers: 0, zikir: 0 });
+    const [sharedNotice, setSharedNotice] = useState(false);
 
     useEffect(() => {
         const loadStats = () => {
@@ -380,11 +516,23 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
                         totalPrayers: typeof parsed.totalPrayers === 'number' ? parsed.totalPrayers : prev.totalPrayers,
                         pagesRead: typeof parsed.pagesRead === 'number' ? parsed.pagesRead : prev.pagesRead,
                         xp: typeof parsed.xp === 'number' ? parsed.xp : prev.xp,
-                        level: typeof parsed.level === 'number' ? parsed.level : prev.level,
+                        level: typeof parsed.level === 'number' ? parsed.level : prev.level
                     }));
                 } else {
                     setStats({ streak: 1, totalZikir: 0, totalPrayers: 0, pagesRead: 0, xp: 0, level: 1 });
                 }
+
+                const zMap = readZikirHistoryMap();
+                let weekPrayers = 0;
+                let weekZikir = 0;
+                for (let i = 0; i < 7; i++) {
+                    const d = new Date();
+                    d.setDate(d.getDate() - i);
+                    const dayInfo = readCombinedDailyScore(d, zMap);
+                    weekPrayers += dayInfo.prayers;
+                    weekZikir += dayInfo.zikir;
+                }
+                setWeeklySummary({ prayers: weekPrayers, zikir: weekZikir });
             } catch {
                 // Storage unavailable
             }
@@ -394,6 +542,27 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
         window.addEventListener('ibadet-stats-updated', loadStats);
         return () => window.removeEventListener('ibadet-stats-updated', loadStats);
     }, []);
+
+    const handleShareReport = async () => {
+        const text = [
+            'Haftalık İbadet Karnem — Mümin Rehberi',
+            `• Son 7 Gün Namaz: ${weeklySummary.prayers}/35 vakit`,
+            `• Son 7 Gün Zikir: ${weeklySummary.zikir.toLocaleString('tr-TR')} adet`,
+            `• Günlük Seri: ${stats.streak} gün`,
+            `• Okunan Sayfa: ${stats.pagesRead}`,
+            `• Manevi Seviye: ${stats.level}. Seviye (${stats.xp} XP)`
+        ].join('\n');
+
+        const status = await openShareSheet({
+            title: 'Haftalık İbadet Karnem',
+            text,
+            subtitle: 'Haftalık Manevi Karne',
+        });
+        if (status === 'copied' || status === 'shared') {
+            setSharedNotice(true);
+            setTimeout(() => setSharedNotice(false), 2000);
+        }
+    };
 
     return (
         <div className="h-full flex flex-col overflow-hidden bg-warm-200 dark:bg-slate-950">
@@ -411,10 +580,17 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
                 </button>
                 <div className="text-center truncate flex-1 px-2">
                     <h2 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 leading-tight truncate">
-                        İstatistikler
+                        İbadet Karnesi &amp; İstatistikler
                     </h2>
                 </div>
-                <div className="w-11 shrink-0" />
+                <button
+                    type="button"
+                    onClick={handleShareReport}
+                    aria-label="Haftalık özeti paylaş"
+                    className="min-w-[44px] min-h-[44px] rounded-[8px] flex items-center justify-center text-emerald-700 dark:text-emerald-400 hover:bg-warm-100 dark:hover:bg-slate-900 active:scale-95 transition-all shrink-0"
+                >
+                    {sharedNotice ? <Check size={18} /> : <Share2 size={18} />}
+                </button>
             </header>
 
             <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 pb-10 space-y-4">
@@ -450,6 +626,26 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
                     />
                 </div>
 
+                {/* Weekly Shareable Report Card */}
+                <div className="bg-emerald-700 rounded-[12px] p-4 text-white arch-soft-shadow flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-emerald-100 uppercase tracking-wide">
+                            Haftalık İbadet Karnesi (Son 7 Gün)
+                        </p>
+                        <p className="font-display text-lg font-medium mt-0.5 tabular-nums">
+                            {weeklySummary.prayers}/35 Vakit · {weeklySummary.zikir.toLocaleString('tr-TR')} Zikir
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleShareReport}
+                        className="min-h-[40px] px-3 rounded-[8px] bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 active:scale-95 transition-all"
+                    >
+                        {sharedNotice ? <Check size={14} /> : <Share2 size={14} />}
+                        <span>{sharedNotice ? 'Kopyalandı' : 'Karneyi Paylaş'}</span>
+                    </button>
+                </div>
+
                 <div className="bg-slate-900 rounded-[10px] p-5 text-white border border-limestone-200/10 arch-soft-shadow flex items-center justify-between">
                     <div>
                         <p className="text-xs font-medium text-emerald-400 flex items-center gap-1.5">
@@ -463,6 +659,7 @@ export const IslamicInfographics: React.FC<IslamicInfographicsProps> = ({ onBack
                     </div>
                 </div>
 
+                <NinetyDayActivityGrid />
                 <PrayerHeatmap />
                 <MonthlyPrayerChart />
                 <KazaPieChart />
