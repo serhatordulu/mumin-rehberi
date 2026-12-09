@@ -13,6 +13,7 @@ import { normalizeTurkishSearch } from '../data/turkey_data';
 import { AppTab } from '../types';
 import { copyTextToClipboard } from '../utils/appHelpers';
 import { openShareSheet } from '../services/shareService';
+import { openAppNotificationSettings } from '../services/appSettingsBridge';
 import {
     CustomDuaItem,
     TURKISH_WEEKDAYS,
@@ -254,7 +255,8 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     const [formTime, setFormTime] = useState('12:00');
     const [formError, setFormError] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
-    const [reminderNotice, setReminderNotice] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
+    const [reminderNotice, setReminderNotice] = useState<{ type: 'success' | 'warning'; text: string; showSettings?: boolean } | null>(null);
+    const [showPermDialog, setShowPermDialog] = useState(false);
     const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
     const copiedTimerRef = useRef<number | null>(null);
     const speechPollRef = useRef<number | null>(null);
@@ -369,7 +371,7 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 
     const handleSpeakDua = (dua: DuaItem) => {
         if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-            setReminderNotice({ type: 'warning', text: 'Bu cihazda sesli okuma desteği bulunmuyor.' });
+            setReminderNotice({ type: 'warning', text: 'Bu telefonda sesli okuma desteği bulunmuyor.' });
             return;
         }
         stopSpeechPolling();
@@ -545,8 +547,10 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             if (!syncResult.permissionGranted) {
                 setReminderNotice({
                     type: 'warning',
-                    text: 'Dua kaydedildi; bildirim gönderilebilmesi için uygulama ayarlarından bildirim izni verin.',
+                    text: 'Dua kaydedildi; bildirim gönderilebilmesi için telefonunuzun uygulama bildirim ayarlarından izin verin.',
+                    showSettings: true,
                 });
+                setShowPermDialog(true);
             } else {
                 setReminderNotice({
                     type: 'success',
@@ -590,8 +594,10 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         if (nextEnabled && !syncResult.permissionGranted) {
             setReminderNotice({
                 type: 'warning',
-                text: 'Bildirim izni kapalı görünüyor. Uygulama ayarlarından izin verebilirsiniz.',
+                text: 'Bildirim izni kapalı görünüyor. Telefonunuzun uygulama bildirim ayarlarından izin verebilirsiniz.',
+                showSettings: true,
             });
+            setShowPermDialog(true);
         } else if (nextEnabled) {
             setReminderNotice({
                 type: 'success',
@@ -757,6 +763,15 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                             className="shrink-0 mt-0.5"
                         />
                         <span className="flex-1 leading-relaxed">{reminderNotice.text}</span>
+                        {reminderNotice.showSettings && (
+                            <button
+                                type="button"
+                                onClick={openAppNotificationSettings}
+                                className="px-2.5 py-1 rounded-[7px] bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                            >
+                                Ayarları Aç
+                            </button>
+                        )}
                     </div>
                 )}
 
@@ -1585,6 +1600,44 @@ export const DuaCollection: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                         className="flex-1 min-h-[44px] rounded-[8px] bg-rose-600 text-white text-sm font-medium"
                     >
                         Sil
+                    </button>
+                </div>
+            </PortalDialog>
+
+            {/* Notification Permission Modal */}
+            <PortalDialog
+                isOpen={showPermDialog}
+                onClose={() => setShowPermDialog(false)}
+                maxWidthClass="max-w-[340px] sm:max-w-[380px]"
+                panelClassName="limestone-surface bg-warm-50/95 dark:bg-slate-900/95 rounded-[12px] p-6 border border-limestone-200/10 arch-soft-shadow text-center"
+                ariaLabel="Bildirim İzni Gerekli"
+            >
+                <div className="mx-auto w-12 h-12 rounded-[10px] bg-amber-50 dark:bg-amber-950/35 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-4">
+                    <Bell size={22} />
+                </div>
+                <h3 className="font-display text-lg font-medium text-slate-900 dark:text-slate-50 mb-1.5">
+                    Bildirim İzni Gerekli
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-5">
+                    Dua hatırlatıcılarının zamanında gönderilebilmesi için telefonunuzun uygulama bildirim ayarlarından izin vermeniz gerekir.
+                </p>
+                <div className="space-y-2">
+                    <button
+                        type="button"
+                        onClick={async () => {
+                            setShowPermDialog(false);
+                            await openAppNotificationSettings();
+                        }}
+                        className="w-full min-h-[44px] py-2.5 rounded-[9px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm active:scale-[0.98] transition-all"
+                    >
+                        Bildirim Ayarlarını Aç
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setShowPermDialog(false)}
+                        className="w-full min-h-[44px] py-2.5 rounded-[9px] bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-sm"
+                    >
+                        Kapat
                     </button>
                 </div>
             </PortalDialog>

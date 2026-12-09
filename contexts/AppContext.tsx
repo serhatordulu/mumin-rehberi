@@ -62,24 +62,24 @@ const mapGeolocationError = (err?: GeolocationPositionError | null): { reason: L
     if (!err) {
         return {
             reason: 'position_unavailable',
-            message: 'Cihaz konumu alınamadı. Doğru vakit ve kıble için şehrinizi manuel seçebilirsiniz.'
+            message: 'Telefon konumu alınamadı. Doğru vakit ve kıble için şehrinizi manuel seçebilirsiniz.'
         };
     }
     if (err.code === 1) {
         return {
             reason: 'permission_denied',
-            message: 'Konum izni reddedildi. Şehrinizi aşağıdan seçerek devam edebilirsiniz.'
+            message: 'Konum izni kapalı. Telefonunuzun uygulama izin ayarlarından konum iznini açabilir veya şehrinizi seçebilirsiniz.'
         };
     }
     if (err.code === 3) {
         return {
             reason: 'timeout',
-            message: 'Konum isteği zaman aşımına uğradı. Şehrinizi manuel olarak seçebilirsiniz.'
+            message: 'Konum isteği zaman aşımına uğradı. Telefonunuzun GPS bağlantısını kontrol edip tekrar deneyebilir veya şehrinizi seçebilirsiniz.'
         };
     }
     return {
         reason: 'position_unavailable',
-        message: 'Cihaz konum servisi kapalı veya GPS sinyali alınamıyor. Şehrinizi seçebilirsiniz.'
+        message: 'Telefonunuzun konum (GPS) servisi kapalı veya sinyal alınamıyor. Konumu açıp tekrar deneyebilir ya da şehrinizi seçebilirsiniz.'
     };
 };
 
@@ -364,6 +364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const saveAndApplyLocation = useCallback((nextLoc: LocationState, addToRecent = false) => {
         setLocation(nextLoc);
         try {
+            localStorage.removeItem('location_onboarding_skipped');
             localStorage.setItem(USER_LOCATION_KEY, JSON.stringify({
                 name: nextLoc.name,
                 city: nextLoc.city,
@@ -447,7 +448,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (reqId !== locationRequestIdRef.current) return;
             handleLocationFailure(
                 'unsupported',
-                'Cihazınız konum özelliğini desteklemiyor. Şehrinizi aşağıdan seçebilirsiniz.',
+                'Bu telefonda otomatik konum servisi kullanılamıyor. Şehrinizi aşağıdan seçebilirsiniz.',
                 isInitialLoad
             );
             return;
@@ -487,6 +488,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const reqId = ++locationRequestIdRef.current;
         try {
             localStorage.setItem('location_permission_requested', 'true');
+            localStorage.removeItem('location_onboarding_skipped');
         } catch {
             // Storage unavailable
         }
@@ -501,7 +503,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
                 coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
                 loading: false,
-                error: 'Cihazınız konum özelliğini desteklemiyor. Şehrinizi aşağıdan seçebilirsiniz.',
+                error: 'Bu telefonda otomatik konum servisi kullanılamıyor. Şehrinizi aşağıdan seçebilirsiniz.',
                 issue: 'unsupported',
                 isFallback: !prev.coords || prev.isFallback
             }));
@@ -757,12 +759,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
         } else {
             let onboardingDone = false;
+            let onboardingSkipped = false;
             try {
                 onboardingDone = localStorage.getItem('has_seen_onboarding') === 'true';
+                onboardingSkipped = localStorage.getItem('location_onboarding_skipped') === 'true';
             } catch {
                 onboardingDone = false;
+                onboardingSkipped = false;
             }
-            if (onboardingDone) {
+            if (onboardingDone && !onboardingSkipped) {
                 getUserLocation(true);
             } else {
                 setLocation({

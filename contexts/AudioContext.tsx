@@ -341,7 +341,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setDuration(verses.length);
 
         if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-            setAudioError('Cihazınız sesli meal sentezini desteklemiyor.');
+            setAudioError('Bu telefonda sesli meal desteği bulunmuyor.');
             setIsPlaying(false);
             return;
         }

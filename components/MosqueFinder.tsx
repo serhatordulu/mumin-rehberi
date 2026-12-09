@@ -14,10 +14,13 @@ import {
     Map as MapIcon,
     X
 } from './Icons';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { useApp } from '../contexts/AppContext';
 import { LocationIssueReason } from '../types';
 import { TURKEY_CITIES, normalizeTurkishSearch } from '../data/turkey_data';
 import { launchExternalUri } from '../services/ratingService';
+import { openAppPermissionsSettings, openDeviceLocationSettings } from '../services/appSettingsBridge';
 
 interface MosqueAmenities {
     ablution?: boolean;
@@ -581,9 +584,64 @@ out center qt 100;`;
         [fetchMosques, location.coords, radiusMeters, resolveFallbackCoords]
     );
 
+    const pendingSettingsRefreshRef = useRef(false);
+
+    const handleOpenLocationSettings = useCallback((issue?: LocationIssueReason | null) => {
+        pendingSettingsRefreshRef.current = true;
+        if (issue === 'permission_denied') {
+            void openAppPermissionsSettings();
+        } else {
+            void openDeviceLocationSettings();
+        }
+    }, []);
+
     useEffect(() => {
         findLocationAndMosques(radiusMeters, false);
     }, [location.city, location.district, location.coords?.latitude, location.coords?.longitude]);
+
+    useEffect(() => {
+        const triggerResumeRefresh = () => {
+            if (!pendingSettingsRefreshRef.current) return;
+            pendingSettingsRefreshRef.current = false;
+            findLocationAndMosques(radiusMeters, true);
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                triggerResumeRefresh();
+            }
+        };
+
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('focus', triggerResumeRefresh);
+
+        let cancelled = false;
+        let listenerHandle: { remove: () => Promise<void> } | null = null;
+        if (Capacitor.isNativePlatform()) {
+            CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+                if (isActive) {
+                    triggerResumeRefresh();
+                }
+            })
+                .then((handle) => {
+                    if (cancelled) {
+                        void handle.remove();
+                    } else {
+                        listenerHandle = handle;
+                    }
+                })
+                .catch(() => {});
+        }
+
+        return () => {
+            cancelled = true;
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('focus', triggerResumeRefresh);
+            if (listenerHandle) {
+                void listenerHandle.remove();
+            }
+        };
+    }, [findLocationAndMosques, radiusMeters]);
 
     const handleRadiusChange = (nextMeters: number) => {
         setRadiusMeters(nextMeters);
@@ -841,6 +899,15 @@ out center qt 100;`;
                             {errorMessage}
                         </p>
                         <div className="flex flex-wrap items-center justify-center gap-2.5">
+                            {(gpsIssue === 'permission_denied' || gpsIssue === 'position_unavailable') && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleOpenLocationSettings(gpsIssue)}
+                                    className="min-h-[44px] px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-[8px] font-semibold text-sm active:scale-95 transition-transform"
+                                >
+                                    {gpsIssue === 'permission_denied' ? 'İzin Ayarlarını Aç' : 'Konum Ayarlarını Aç'}
+                                </button>
+                            )}
                             {radiusMeters < 10000 && (
                                 <button
                                     type="button"
@@ -884,27 +951,40 @@ out center qt 100;`;
                 ) : (
                     <div className="p-4 sm:p-5 space-y-3.5">
                         {gpsIssue && (
-                            <div className="p-3 rounded-[10px] bg-amber-50/95 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 flex items-center justify-between gap-3">
-                                <div className="flex items-start gap-2 min-w-0">
+                            <div className="p-3 rounded-[10px] bg-amber-50/95 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2.5">
+                                <div className="flex items-start gap-2 min-w-[180px] flex-1">
                                     <MapPin size={15} className="text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
                                     <p className="text-xs text-amber-950 dark:text-amber-100 leading-snug">
-                                        {gpsIssue === 'permission_denied' ? 'Konum izni kapalı.' : 'Cihaz konumu alınamadı.'}{' '}
-                                        <span className="font-semibold">{location.name}</span> merkezine göre listeleniyor.
+                                        {gpsIssue === 'permission_denied'
+                                            ? 'Konum izni kapalı. Telefon uygulama ayarlarından açabilirsiniz;'
+                                            : 'Telefon konumu alınamadı.'}{' '}
+                                        şu an <span className="font-semibold">{location.name}</span> merkezine göre listeleniyor.
                                     </p>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        openLocationPicker({
-                                            reason: gpsIssue,
-                                            subtitle: 'Yakındaki camiler için il ve ilçe seçin',
-                                            highlightSearch: true
-                                        })
-                                    }
-                                    className="min-h-[44px] px-3.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 active:scale-95 transition-all"
-                                >
-                                    Şehir Seç
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    {(gpsIssue === 'permission_denied' || gpsIssue === 'position_unavailable') && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleOpenLocationSettings(gpsIssue)}
+                                            className="min-h-[40px] px-3 rounded-[8px] bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 active:scale-95 transition-all"
+                                        >
+                                            {gpsIssue === 'permission_denied' ? 'İzin Ayarları' : 'Konum Ayarları'}
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            openLocationPicker({
+                                                reason: gpsIssue,
+                                                subtitle: 'Yakındaki camiler için il ve ilçe seçin',
+                                                highlightSearch: true
+                                            })
+                                        }
+                                        className="min-h-[40px] px-3 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 active:scale-95 transition-all"
+                                    >
+                                        Şehir Seç
+                                    </button>
+                                </div>
                             </div>
                         )}
 

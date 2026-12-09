@@ -1,10 +1,13 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Loader2, Navigation, X, Search, ChevronLeft, MapPin, Clock, AlertTriangle, Lock, RefreshCcw, AppIcon } from './Icons';
 import { TURKEY_CITIES, City, normalizeTurkishSearch } from '../data/turkey_data';
 import { DiyanetDistrict, LocationIssueReason } from '../types';
 import { fetchDiyanetDistricts } from '../services/prayerService';
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet } from './PortalOverlay';
+import { openAppPermissionsSettings, openDeviceLocationSettings } from '../services/appSettingsBridge';
 
 const SORTED_TURKEY_CITIES = [...TURKEY_CITIES].sort((a, b) => a.name.localeCompare(b.name, 'tr'));
 
@@ -22,22 +25,22 @@ const ISSUE_GUIDANCE: Record<LocationIssueReason, {
   icon: React.ElementType;
 }> = {
   permission_denied: {
-    title: 'Konum izni reddedildi',
-    description: 'Uygulama veya cihaz ayarlarından konum izni verebilir ya da aşağıdaki arama alanına şehrinizi yazarak devam edebilirsiniz.',
+    title: 'Konum İzni Kapalı',
+    description: 'Telefonunuzun uygulama izin ayarlarından konum iznini açabilir veya aşağıdaki arama alanına şehrinizi yazarak devam edebilirsiniz.',
     icon: Lock,
   },
   position_unavailable: {
-    title: 'Cihaz konumu kapalı veya alınamıyor',
-    description: 'Cihazınızın konum (GPS) servisini açıp tekrar deneyebilir veya aşağıdan ilinizi yazarak manuel seçebilirsiniz.',
+    title: 'Telefon Konumu Kapalı veya Alınamıyor',
+    description: 'Telefonunuzun konum (GPS) servisini açıp tekrar deneyebilir veya aşağıdan ilinizi yazarak manuel seçebilirsiniz.',
     icon: AlertTriangle,
   },
   timeout: {
-    title: 'Konum isteği zaman aşımına uğradı',
+    title: 'Konum İsteği Zaman Aşımına Uğradı',
     description: 'GPS yanıt vermedi. Aşağıdaki arama kutusuna ilinizi yazarak vakit ve kıble hesaplamalarını hemen başlatabilirsiniz.',
     icon: Clock,
   },
   unsupported: {
-    title: 'Otomatik konum desteklenmiyor',
+    title: 'Otomatik Konum Desteklenmiyor',
     description: 'Doğru vakit ve kıble hesabı için lütfen aşağıdaki arama kutusundan il ve ilçenizi seçin.',
     icon: MapPin,
   },
@@ -61,9 +64,20 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const [isApplying, setIsApplying] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingSettingsRefreshRef = useRef(false);
+
+  const handleOpenLocationSettings = useCallback((reason?: LocationIssueReason | null) => {
+    pendingSettingsRefreshRef.current = true;
+    if (reason === 'permission_denied') {
+      void openAppPermissionsSettings();
+    } else {
+      void openDeviceLocationSettings();
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
+      pendingSettingsRefreshRef.current = false;
       setSearchTerm('');
       setHasTyped(false);
       setModalView('cities');
@@ -83,6 +97,52 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
       return () => clearTimeout(timer);
     }
   }, [isOpen, highlightSearch, issueReason, modalView]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const triggerResumeRefresh = () => {
+      if (!pendingSettingsRefreshRef.current) return;
+      pendingSettingsRefreshRef.current = false;
+      refreshLocation();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerResumeRefresh();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', triggerResumeRefresh);
+
+    let cancelled = false;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          triggerResumeRefresh();
+        }
+      })
+        .then((handle) => {
+          if (cancelled) {
+            void handle.remove();
+          } else {
+            listenerHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', triggerResumeRefresh);
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
+    };
+  }, [isOpen, refreshLocation]);
 
   const handleCitySelect = async (city: City) => {
     setSelectedCity(city);
@@ -290,25 +350,36 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
                           1. İl arayın · 2. İlçenizi seçin
                         </span>
-                        {issueReason !== 'unsupported' && (
-                          <button
-                            type="button"
-                            onClick={refreshLocation}
-                            disabled={location.loading}
-                            className="min-h-[36px] px-3 rounded-[8px] bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all"
-                          >
-                            <AppIcon
-                              icon={location.loading ? Loader2 : RefreshCcw}
-                              size={13}
-                              className={location.loading ? 'animate-spin' : ''}
-                            />
-                            <span>{location.loading ? 'Deneniyor...' : 'Tekrar Dene'}</span>
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(issueReason === 'permission_denied' || issueReason === 'position_unavailable') && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenLocationSettings(issueReason)}
+                              className="min-h-[36px] px-3 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 active:scale-[0.98] transition-all"
+                            >
+                              {issueReason === 'permission_denied' ? 'İzin Ayarlarını Aç' : 'Konum Ayarlarını Aç'}
+                            </button>
+                          )}
+                          {issueReason !== 'unsupported' && (
+                            <button
+                              type="button"
+                              onClick={refreshLocation}
+                              disabled={location.loading}
+                              className="min-h-[36px] px-3 rounded-[8px] bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all"
+                            >
+                              <AppIcon
+                                icon={location.loading ? Loader2 : RefreshCcw}
+                                size={13}
+                                className={location.loading ? 'animate-spin' : ''}
+                              />
+                              <span>{location.loading ? 'Deneniyor...' : 'Tekrar Dene'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}

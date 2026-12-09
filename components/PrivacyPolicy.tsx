@@ -41,13 +41,13 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                                     Mümin Rehberi Gizlilik Taahhüdü
                                 </h3>
                                 <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                                    Son Güncelleme: 2026 · Android Sürümü
+                                    Son Güncelleme: 9 Aralık 2026 · Android Sürümü
                                 </p>
                             </div>
                         </div>
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                        Mümin Rehberi, kullanıcı hesabı veya üyelik zorunluluğu olmadan çalışan, gizlilik odaklı bir Android ibadet ve rehber uygulamasıdır. İbadet kayıtlarınız, dualarınız ve tercihleriniz harici bir kullanıcı veritabanında tutulmaz; yalnızca cihazınızda işlenir ve saklanır.
+                        Mümin Rehberi, kullanıcı hesabı veya üyelik zorunluluğu olmadan çalışan, gizlilik odaklı bir ibadet ve rehber uygulamasıdır. İbadet kayıtlarınız, dualarınız ve tercihleriniz harici bir kullanıcı veritabanında tutulmaz; yalnızca telefonunuzda işlenir ve saklanır.
                     </p>
                 </section>
 
@@ -80,7 +80,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                                     Bildirimler ve Tam Zamanlı Alarmlar
                                 </h4>
                                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                                    Vakit hatırlatıcıları, kandil/özel gün uyarıları ve kendi eklediğiniz <strong>Dua Hatırlatıcıları</strong> için Android yerel bildirim ve alarm izinleri kullanılır. Tüm bildirim zamanlamaları tamamen cihaz içinde kurulur; uzaktan izleme yapılmaz.
+                                    Vakit hatırlatıcıları, kandil/özel gün uyarıları ve kendi eklediğiniz <strong>Dua Hatırlatıcıları</strong> için telefonun yerel bildirim ve alarm izinleri kullanılır. Tüm bildirim zamanlamaları tamamen telefon içinde kurulur; uzaktan izleme yapılmaz.
                                 </p>
                             </div>
                         </div>
@@ -91,10 +91,10 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                             </div>
                             <div>
                                 <h4 className="font-semibold text-slate-900 dark:text-slate-100 text-sm mb-1">
-                                    Cihaz Sensörleri ve Titreşim
+                                    Telefon Sensörleri ve Titreşim
                                 </h4>
                                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                                    Kıble pusulasında Kâbe yönünü belirlemek için cihazın manyetik ve hareket sensörleri okunur. Zikirmatik ve kıble hizalamasında yalnızca dokunsal titreşim geri bildirimi sağlanır; sensör verisi dışarı aktarılmaz.
+                                    Kıble pusulasında Kâbe yönünü belirlemek için telefonun manyetik ve hareket sensörleri okunur. Zikirmatik ve kıble hizalamasında yalnızca dokunsal titreşim geri bildirimi sağlanır; sensör verisi dışarı aktarılmaz. Uygulama kamera veya mikrofon erişimi kullanmaz.
                                 </p>
                             </div>
                         </div>
@@ -113,10 +113,10 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                             </div>
                             <div>
                                 <h4 className="font-semibold text-slate-900 dark:text-slate-100 text-sm mb-1">
-                                    Cihaz İçi Depolama
+                                    Telefon İçi Depolama
                                 </h4>
                                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                                    İndirdiğiniz Kur&apos;an paketi, hatim ilerlemeniz, kaza namazı ve zikir sayaçlarınız, özel dualarınız ve Manevi Karne istatistikleriniz yalnızca Android cihazınızın yerel hafızasında saklanır.
+                                    İndirdiğiniz Kur&apos;an paketi, hadis arşivi, hatim ilerlemeniz, kaza namazı ve zikir sayaçlarınız, özel dualarınız ve Manevi Karne istatistikleriniz yalnızca Android telefonunuzun yerel hafızasında saklanır.
                                 </p>
                             </div>
                         </div>
@@ -127,13 +127,14 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                             </div>
                             <div>
                                 <h4 className="font-semibold text-slate-900 dark:text-slate-100 text-sm mb-1">
-                                    Üçüncü Taraf İçerik ve Harita Sağlayıcıları
+                                    Üçüncü Taraf İçerik ve API Sağlayıcıları
                                 </h4>
                                 <ul className="list-disc list-inside text-xs text-slate-600 dark:text-slate-400 space-y-1.5 leading-relaxed">
                                     <li><strong>Diyanet Verilerine Dayalı Vakitler &amp; Aladhan API:</strong> İl ve ilçeye göre günlük ve aylık namaz vakitlerini getirmek için kullanılır.</li>
-                                    <li><strong>OpenStreetMap (Overpass &amp; Nominatim):</strong> Yalnızca &ldquo;Yakınlardaki Camiler&rdquo; açıldığında seçili koordinat çevresindeki camileri sorgular.</li>
-                                    <li><strong>Kur&apos;an, Meal &amp; Ses Kaynakları:</strong> Sure metinleri, Diyanet/Elmalılı tefsirleri ve sesli tilavet dosyalarını indirir.</li>
-                                    <li><strong>Dini Asistan:</strong> Yalnızca soru sorduğunuzda güvenli sunucu bağlantısı üzerinden anlık yanıt üretir; sohbet geçmişiniz sunucuda tutulmaz.</li>
+                                    <li><strong>OpenStreetMap (Overpass &amp; Nominatim):</strong> Yalnızca &ldquo;Yakınlardaki Camiler&rdquo; veya konum çözümleme açıldığında seçili koordinat çevresindeki camileri sorgular.</li>
+                                    <li><strong>Kur&apos;an, Meal &amp; Ses Kaynakları:</strong> Sure metinleri, Diyanet/Elmalılı mealleri ve sesli tilavet dosyalarını indirir.</li>
+                                    <li><strong>Zekât Güncel Kur Servisi:</strong> Altın ve döviz kurları anonim sunucu isteğiyle güncellenir; kişisel veri gönderilmez.</li>
+                                    <li><strong>Dini Asistan:</strong> Yalnızca soru sorduğunuzda yazdığınız metin ve ilgili sohbet bağlamı şifreli HTTPS bağlantısı üzerinden sunucuya ve Google Gemini API altyapısına iletilerek anlık yanıt üretilir; sohbet geçmişiniz sunucuda tutulmaz.</li>
                                 </ul>
                             </div>
                         </div>
@@ -144,10 +145,10 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                             </div>
                             <div>
                                 <h4 className="font-semibold text-slate-900 dark:text-slate-100 text-sm mb-1">
-                                    Reklam Hizmetleri (Google AdMob)
+                                    Reklam ve Rıza Hizmetleri (Google AdMob &amp; UMP)
                                 </h4>
                                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                                    Uygulamayı ücretsiz sunabilmek amacıyla Google AdMob reklam altyapısı kullanılır. AdMob, reklam gösterimi ve sıklık kontrolü için Android Reklam Kimliği (AD_ID) ve temel cihaz bilgilerini Google Gizlilik Politikası çerçevesinde işleyebilir. Reklam kişiselleştirme tercihlerinizi Android Ayarlar &gt; Google &gt; Reklamlar menüsünden yönetebilirsiniz.
+                                    Uygulamayı ücretsiz sunabilmek amacıyla Google AdMob reklam altyapısı kullanılır. AdMob; reklam gösterimi, sıklık kontrolü, hata/performans teşhisi ve sahtecilik önleme için Android Reklam Kimliği (AD_ID), yaklaşık IP tabanlı konum, temel telefon bilgileri ve reklam etkileşim sinyallerini Google Gizlilik Politikası çerçevesinde işleyebilir. Gerekli bölgelerde Google UMP rıza penceresi sunulur; reklam kişiselleştirme tercihlerinizi telefonun Ayarlar &gt; Google &gt; Reklamlar menüsünden yönetebilirsiniz.
                                 </p>
                             </div>
                         </div>
@@ -163,7 +164,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                             Verilerinizi Silme ve Kontrol
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                            Uygulama içi sıfırlama seçeneklerini kullanarak veya Android Sistem Ayarları &gt; Uygulamalar &gt; Mümin Rehberi &gt; Depolama ve Önbellek adımından tüm yerel verilerinizi dilediğiniz an kalıcı olarak silebilirsiniz.
+                            Uygulama içi sıfırlama seçeneklerini kullanarak veya Android Ayarlar &gt; Uygulamalar &gt; Mümin Rehberi &gt; Depolama ve Önbellek adımından tüm yerel verilerinizi dilediğiniz an kalıcı olarak silebilirsiniz.
                         </p>
                     </div>
                 </section>

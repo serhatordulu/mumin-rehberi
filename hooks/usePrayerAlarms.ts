@@ -122,17 +122,21 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
     prayerName: string,
     _prayerTime: string,
     offset: number
-  ): Promise<{ success: boolean; error?: string; exactAlarmDisabled?: boolean }> => {
+  ): Promise<{ success: boolean; error?: string; exactAlarmDisabled?: boolean; permissionDenied?: boolean }> => {
     if (!Capacitor.isNativePlatform()) {
       return {
         success: false,
-        error: 'Vakit alarmları yalnızca mobil uygulamada çalışır.',
+        error: 'Vakit alarmları yalnızca telefon uygulamasında çalışır.',
       };
     }
 
     const hasPermission = await NotificationService.requestPermissions();
     if (!hasPermission) {
-      return { success: false, error: 'Bildirim izni gerekli.' };
+      return {
+        success: false,
+        permissionDenied: true,
+        error: 'Ezan ve vakit bildirimlerini alabilmek için telefonunuzun uygulama bildirim ayarlarından izin vermeniz gerekir.',
+      };
     }
 
     const exactStatus = await NotificationService.checkExactAlarmSetting();
@@ -164,11 +168,11 @@ export const usePrayerAlarms = (times?: PrayerTimeData | null) => {
 
   const toggleSpecialAlarm = async (
     key: 'kerahatWarning' | 'teheccudAlarm' | 'cumaKehfAlarm' | 'ramadanAlert'
-  ): Promise<{ granted: boolean }> => {
+  ): Promise<{ granted: boolean; permissionDenied?: boolean }> => {
     const nextVal = !profilesConfig[key];
     if (nextVal && Capacitor.isNativePlatform()) {
       const ok = await NotificationService.requestPermissions();
-      if (!ok) return { granted: false };
+      if (!ok) return { granted: false, permissionDenied: true };
     }
     const nextProfiles = { ...profilesConfig, [key]: nextVal };
     setProfilesConfig(nextProfiles);

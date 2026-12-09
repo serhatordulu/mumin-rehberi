@@ -20,6 +20,7 @@ interface PrayerWidgetPluginInterface {
         tomorrow_ikindi?: string;
         tomorrow_aksam?: string;
         tomorrow_yatsi?: string;
+        scheduleJson?: string;
     }): Promise<{ synced: boolean }>;
 }
 
@@ -32,7 +33,8 @@ export const syncNativePrayerWidget = async (
     times: PrayerTimeData | null,
     locationName: string,
     hijriDate?: string | null,
-    tomorrowTimes?: PrayerTimeData | null
+    tomorrowTimes?: PrayerTimeData | null,
+    multiDaySchedule?: Array<{ date: Date; times: PrayerTimeData }>
 ): Promise<void> => {
     if (!times || !Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
         return;
@@ -41,6 +43,25 @@ export const syncNativePrayerWidget = async (
         const now = new Date();
         const tomorrow = new Date(now);
         tomorrow.setDate(now.getDate() + 1);
+
+        let scheduleJson: string | undefined;
+        if (multiDaySchedule && multiDaySchedule.length > 0) {
+            const scheduleMap: Record<string, string[]> = {};
+            for (const entry of multiDaySchedule) {
+                if (!entry?.date || !entry?.times) continue;
+                scheduleMap[formatDateKey(entry.date)] = [
+                    cleanTimeString(entry.times.Imsak),
+                    cleanTimeString(entry.times.Sunrise),
+                    cleanTimeString(entry.times.Dhuhr),
+                    cleanTimeString(entry.times.Asr),
+                    cleanTimeString(entry.times.Maghrib),
+                    cleanTimeString(entry.times.Isha),
+                ];
+            }
+            if (Object.keys(scheduleMap).length > 0) {
+                scheduleJson = JSON.stringify(scheduleMap);
+            }
+        }
 
         await PrayerWidget.syncPrayerData({
             location: locationName || 'İstanbul',
@@ -63,6 +84,7 @@ export const syncNativePrayerWidget = async (
                       tomorrow_yatsi: cleanTimeString(tomorrowTimes.Isha),
                   }
                 : {}),
+            ...(scheduleJson ? { scheduleJson } : {}),
         });
     } catch {
         // Ignore if native widget bridge is unavailable

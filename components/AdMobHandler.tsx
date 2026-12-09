@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
   AdMob,
+  AdmobConsentStatus,
   BannerAdSize,
   BannerAdPosition,
   BannerAdPluginEvents,
@@ -465,6 +466,20 @@ export const AdMobHandler: React.FC = () => {
       if (isAdMobInitializedRef.current || !isMounted) return;
 
       try {
+        try {
+          const consentInfo = await AdMob.requestConsentInfo();
+          if (!isMounted) return;
+          if (
+            consentInfo.isConsentFormAvailable &&
+            consentInfo.status === AdmobConsentStatus.REQUIRED
+          ) {
+            await AdMob.showConsentForm();
+            if (!isMounted) return;
+          }
+        } catch {
+          // Consent check is non-blocking (offline, non-EEA, or UMP message unconfigured)
+        }
+
         await AdMob.initialize({
           initializeForTesting: IS_TESTING,
         });

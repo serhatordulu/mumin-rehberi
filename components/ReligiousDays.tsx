@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Calendar, Bell, BellOff, Check, X, Clock, ChevronLeft, Share2, ChevronRight, Plus, Trash2, RefreshCcw } from './Icons';
 import { NotificationService } from '../services/notificationService';
+import { openAppNotificationSettings } from '../services/appSettingsBridge';
 import { getLocalDateKey } from '../services/hatimService';
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet, PortalDialog } from './PortalOverlay';
@@ -202,14 +203,16 @@ const computeDaysLeftLabel = (dateStr: string): string => {
   return `${diffDays} Gün Kaldı`;
 };
 
-const SELECTABLE_YEARS = [2026, 2027, 2028, 2029, 2030];
+const getSelectableYears = (anchorYear: number): number[] => {
+  const start = Math.max(2026, anchorYear);
+  return Array.from({ length: 5 }, (_, i) => start + i);
+};
 
 export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
   const { registerBackHandler, setActiveTab } = useApp();
   const currentYear = new Date().getFullYear();
-  const [selectedYear, setSelectedYear] = useState<number>(() =>
-    SELECTABLE_YEARS.includes(currentYear) ? currentYear : 2026
-  );
+  const baseYears = useMemo(() => getSelectableYears(currentYear), [currentYear]);
+  const [selectedYear, setSelectedYear] = useState<number>(() => Math.max(2026, currentYear));
 
   const [reminders, setReminders] = useState<Record<string, number[]>>(() => {
     try {
@@ -245,7 +248,11 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
   const [convHijriYear, setConvHijriYear] = useState(1448);
   const [convHijriYearDraft, setConvHijriYearDraft] = useState('1448');
 
-  const [modalMessage, setModalMessage] = useState({ title: '', message: '' });
+  const [modalMessage, setModalMessage] = useState<{
+    title: string;
+    message: string;
+    showSettings?: boolean;
+  }>({ title: '', message: '' });
 
   useEffect(() => {
     return registerBackHandler('religious-days-modals', () => {
@@ -306,8 +313,9 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
     const granted = await NotificationService.requestPermissions();
     if (!granted) {
       setModalMessage({
-        title: 'İzin Gerekli',
-        message: 'Bildirimleri alabilmek için izin vermeniz gerekmektedir.',
+        title: 'Bildirim İzni Gerekli',
+        message: 'Mübarek gün ve kandil bildirimlerini alabilmek için telefonunuzun uygulama bildirim ayarlarından izin vermeniz gerekir.',
+        showSettings: true,
       });
       setShowPermissionModal(true);
       return false;
@@ -437,7 +445,7 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
   };
 
   const selectableYears = useMemo(() => {
-    const years = new Set<number>([...SELECTABLE_YEARS, selectedYear]);
+    const years = new Set<number>([...baseYears, selectedYear]);
     customHolidays.forEach((c) => {
       const y = parseInt(c.date.slice(0, 4), 10);
       if (Number.isFinite(y) && y >= 2020 && y <= 2100) {
@@ -445,7 +453,7 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
       }
     });
     return Array.from(years).sort((a, b) => a - b);
-  }, [customHolidays, selectedYear]);
+  }, [baseYears, customHolidays, selectedYear]);
 
   const formatDateTR = (dateStr: string) => {
     return parseLocalDate(dateStr).toLocaleDateString('tr-TR', {
@@ -932,13 +940,31 @@ export const ReligiousDays: React.FC<ReligiousDaysProps> = ({ onBack }) => {
         <p className="text-slate-600 dark:text-slate-400 mb-5 text-sm leading-relaxed">
           {modalMessage.message}
         </p>
-        <button
-          type="button"
-          onClick={() => setShowPermissionModal(false)}
-          className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm"
-        >
-          Tamam
-        </button>
+        <div className="space-y-2">
+          {modalMessage.showSettings && (
+            <button
+              type="button"
+              onClick={async () => {
+                setShowPermissionModal(false);
+                await openAppNotificationSettings();
+              }}
+              className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[10px] font-semibold text-sm active:scale-[0.98] transition-all"
+            >
+              Bildirim Ayarlarını Aç
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowPermissionModal(false)}
+            className={`w-full min-h-[44px] py-2.5 rounded-[10px] font-semibold text-sm ${
+              modalMessage.showSettings
+                ? 'bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            {modalMessage.showSettings ? 'Kapat' : 'Tamam'}
+          </button>
+        </div>
       </PortalDialog>
     </div>
   );

@@ -12,6 +12,10 @@ import android.graphics.Color;
 import android.os.Build;
 import android.widget.RemoteViews;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Locale;
 
@@ -28,20 +32,73 @@ public class PrayerWidgetProvider extends AppWidgetProvider {
         String[] times;
         String tomorrowImsak;
         boolean isStale;
+        boolean fromTodaySync;
+    }
+
+    private static String formatDateKey(Calendar cal) {
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        );
+    }
+
+    private static String[] extractTimesArray(JSONObject map, String key) {
+        if (map == null || key == null || !map.has(key)) {
+            return null;
+        }
+        JSONArray arr = map.optJSONArray(key);
+        if (arr == null || arr.length() < 6) {
+            return null;
+        }
+        String[] out = new String[6];
+        for (int i = 0; i < 6; i++) {
+            String val = arr.optString(i, "--:--");
+            if (val == null || !val.contains(":")) {
+                return null;
+            }
+            out[i] = val;
+        }
+        return out;
     }
 
     static ResolvedSchedule resolveTodaySchedule(SharedPreferences prefs, Calendar now) {
-        String todayKey = String.format(
-            Locale.US,
-            "%04d-%02d-%02d",
-            now.get(Calendar.YEAR),
-            now.get(Calendar.MONTH) + 1,
-            now.get(Calendar.DAY_OF_MONTH)
-        );
+        String todayKey = formatDateKey(now);
+        Calendar tomorrow = (Calendar) now.clone();
+        tomorrow.add(Calendar.DAY_OF_YEAR, 1);
+        String expectedTomorrowKey = formatDateKey(tomorrow);
+
         String savedDateKey = prefs.getString("dateKey", "");
         String tomorrowDateKey = prefs.getString("tomorrowDateKey", "");
 
         ResolvedSchedule out = new ResolvedSchedule();
+
+        String scheduleJson = prefs.getString("scheduleJson", "");
+        if (scheduleJson != null && !scheduleJson.isEmpty()) {
+            try {
+                JSONObject scheduleMap = new JSONObject(scheduleJson);
+                String[] todayTimes = extractTimesArray(scheduleMap, todayKey);
+                if (todayTimes != null) {
+                    out.times = todayTimes;
+                    String[] tomorrowTimes = extractTimesArray(scheduleMap, expectedTomorrowKey);
+                    if (tomorrowTimes != null) {
+                        out.tomorrowImsak = tomorrowTimes[0];
+                    } else if (expectedTomorrowKey.equals(tomorrowDateKey)) {
+                        out.tomorrowImsak = prefs.getString("tomorrow_imsak", out.times[0]);
+                    } else {
+                        out.tomorrowImsak = out.times[0];
+                    }
+                    out.isStale = false;
+                    out.fromTodaySync = todayKey.equals(savedDateKey);
+                    return out;
+                }
+            } catch (Exception ignored) {
+                // Fall back to single/tomorrow keys
+            }
+        }
+
         if (savedDateKey != null && !savedDateKey.isEmpty()) {
             if (todayKey.equals(savedDateKey)) {
                 out.times = new String[] {
@@ -52,19 +109,11 @@ public class PrayerWidgetProvider extends AppWidgetProvider {
                     prefs.getString("aksam", "--:--"),
                     prefs.getString("yatsi", "--:--")
                 };
-                Calendar tomorrow = (Calendar) now.clone();
-                tomorrow.add(Calendar.DAY_OF_YEAR, 1);
-                String expectedTomorrowKey = String.format(
-                    Locale.US,
-                    "%04d-%02d-%02d",
-                    tomorrow.get(Calendar.YEAR),
-                    tomorrow.get(Calendar.MONTH) + 1,
-                    tomorrow.get(Calendar.DAY_OF_MONTH)
-                );
                 out.tomorrowImsak = expectedTomorrowKey.equals(tomorrowDateKey)
                     ? prefs.getString("tomorrow_imsak", out.times[0])
                     : out.times[0];
                 out.isStale = false;
+                out.fromTodaySync = true;
                 return out;
             }
             if (tomorrowDateKey != null && todayKey.equals(tomorrowDateKey)) {
@@ -78,11 +127,13 @@ public class PrayerWidgetProvider extends AppWidgetProvider {
                 };
                 out.tomorrowImsak = out.times[0];
                 out.isStale = false;
+                out.fromTodaySync = false;
                 return out;
             }
             out.times = new String[] {"--:--", "--:--", "--:--", "--:--", "--:--", "--:--"};
             out.tomorrowImsak = "--:--";
             out.isStale = true;
+            out.fromTodaySync = false;
             return out;
         }
 
@@ -96,6 +147,7 @@ public class PrayerWidgetProvider extends AppWidgetProvider {
         };
         out.tomorrowImsak = out.times[0];
         out.isStale = false;
+        out.fromTodaySync = true;
         return out;
     }
 
@@ -203,6 +255,16 @@ public class PrayerWidgetProvider extends AppWidgetProvider {
         }
     }
 
+    static String resolveDisplaySubtitle(SharedPreferences prefs, ResolvedSchedule schedule, Calendar now) {
+        if (schedule.isStale) {
+            return "Güncellemek için dokunun";
+        }
+        if (schedule.fromTodaySync) {
+            return prefs.getString("hijri", "Mümin Rehberi");
+        }
+        return new SimpleDateFormat("d MMMM EEEE", new Locale("tr", "TR")).format(now.getTime());
+    }
+
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
         SharedPreferences prefs = context.getSharedPreferences(PrayerWidgetPlugin.PREFS_NAME, Context.MODE_PRIVATE);
@@ -211,7 +273,7 @@ public class PrayerWidgetProvider extends AppWidgetProvider {
         NextPrayerInfo next = computeNextPrayer(prefs);
 
         String location = prefs.getString("location", "İstanbul");
-        String hijri = schedule.isStale ? "Güncellemek için dokunun" : prefs.getString("hijri", "Mümin Rehberi");
+        String hijri = resolveDisplaySubtitle(prefs, schedule, now);
         String imsak = schedule.times[0];
         String gunes = schedule.times[1];
         String ogle = schedule.times[2];

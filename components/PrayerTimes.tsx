@@ -15,6 +15,7 @@ import {
     NotificationVolumeLevel,
     previewNotificationVolume
 } from '../services/notificationService';
+import { openAppNotificationSettings } from '../services/appSettingsBridge';
 
 // Custom Hooks
 import { usePrayerTimes } from '../hooks/usePrayerTimes';
@@ -71,22 +72,28 @@ export const PrayerTimes: React.FC = () => {
     title: '',
     message: '',
     type: 'info' as 'info' | 'success' | 'error',
-    showExactSettingsAction: false,
+    settingsAction: 'none' as 'none' | 'notifications' | 'exact_alarm',
   });
 
   const [completedPrayers, setCompletedPrayers] = useState<string[]>([]);
   const homeScrollRef = useRef<HTMLDivElement>(null);
 
-  // Sync live prayer times (including tomorrow's schedule for midnight widget rollover) to Android Home Screen Widgets
+  // Sync live prayer times (plus up to 30-day offline schedule for Android Home Screen Widgets)
   useEffect(() => {
     if (!times) return;
     let cancelled = false;
     syncNativePrayerWidget(times, location.name, hijriDate);
-    if (location.coords) {
-      fetchMultiDayPrayerTimes(location.coords, 2, location.diyanetDistrictId)
+    if (location.coords || location.diyanetDistrictId) {
+      fetchMultiDayPrayerTimes(location.coords, 30, location.diyanetDistrictId)
         .then((entries) => {
-          if (cancelled || entries.length < 2) return;
-          syncNativePrayerWidget(times, location.name, hijriDate, entries[1].times);
+          if (cancelled || entries.length === 0) return;
+          syncNativePrayerWidget(
+            times,
+            location.name,
+            hijriDate,
+            entries.length > 1 ? entries[1].times : null,
+            entries
+          );
         })
         .catch(() => {});
     }
@@ -152,20 +159,24 @@ export const PrayerTimes: React.FC = () => {
           if (result.exactAlarmDisabled) {
               setModalContent({
                   title: "Tam Zamanlı Alarm İzni Kapalı",
-                  message: "Alarm kuruldu ancak cihazınızda 'Alarmlar ve hatırlatıcılar' tam zamanlı alarm izni kapalı. Bildirimin tam dakikasında çalması için ayarlardan izin verebilirsiniz.",
+                  message: "Alarm kuruldu ancak telefonunuzda 'Alarmlar ve hatırlatıcılar' izni kapalı. Bildirimin tam dakikasında çalması için telefon ayarlarından izin verebilirsiniz.",
                   type: "info",
-                  showExactSettingsAction: true,
+                  settingsAction: 'exact_alarm',
               });
               setShowModal(true);
           }
       } else {
           setModalContent({
-              title: isNativeAlarmsSupported ? "Bildirim Ayarlanamadı" : "Bildirim Tercihi Kaydedildi",
+              title: result.permissionDenied
+                ? "Bildirim İzni Gerekli"
+                : isNativeAlarmsSupported
+                  ? "Bildirim Ayarlanamadı"
+                  : "Bildirim Tercihi Kaydedildi",
               message: isNativeAlarmsSupported
                 ? (result.error || "Bir hata oluştu.")
-                : "Bildirim ayarları kaydedildi. Arka plan vakit alarmları Android uygulamasında aktif çalışır.",
+                : "Bildirim ayarları kaydedildi. Arka plan vakit alarmları telefon uygulamasında aktif çalışır.",
               type: isNativeAlarmsSupported ? "error" : "info",
-              showExactSettingsAction: false,
+              settingsAction: result.permissionDenied ? 'notifications' : 'none',
           });
           setShowModal(true);
       }
@@ -189,7 +200,7 @@ export const PrayerTimes: React.FC = () => {
             title: "Vakit Henüz Girmedi",
             message: `${prayerName} vakti girmeden tamamlandı olarak işaretleyemezsiniz.`,
             type: "error",
-            showExactSettingsAction: false,
+            settingsAction: 'none',
         });
         setShowModal(true);
         return;
@@ -532,7 +543,7 @@ export const PrayerTimes: React.FC = () => {
                   Bildirim Sesi Seviyesi
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Cihazınızın varsayılan bildirim sesi kullanılır
+                  Telefonunuzun varsayılan bildirim sesi kullanılır
                 </p>
               </div>
               <button
@@ -600,9 +611,9 @@ export const PrayerTimes: React.FC = () => {
                   if (!res.granted) {
                     setModalContent({
                       title: 'Bildirim İzni Gerekli',
-                      message: 'Özel hatırlatıcılar için bildirim izni vermeniz gerekir.',
-                      type: 'info',
-                      showExactSettingsAction: false
+                      message: 'Özel hatırlatıcıları açabilmek için telefonunuzun uygulama bildirim ayarlarından izin vermeniz gerekir.',
+                      type: 'error',
+                      settingsAction: 'notifications',
                     });
                     setShowModal(true);
                   }
@@ -679,7 +690,7 @@ export const PrayerTimes: React.FC = () => {
               {exactAlarmStatus !== 'granted' && exactAlarmStatus !== 'unsupported' && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 space-y-2">
                   <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
-                    Tam zamanlı alarm izni kapalı görünüyor. Vaktin tam dakikasında çalması için Android ayarlarından izin verebilirsiniz.
+                    Tam zamanlı alarm izni kapalı görünüyor. Vaktin tam dakikasında çalması için telefon ayarlarından izin verebilirsiniz.
                   </p>
                   <button
                     type="button"
@@ -699,7 +710,7 @@ export const PrayerTimes: React.FC = () => {
                       Bildirim Sesi Seviyesi
                     </span>
                     <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                      Cihazınızın varsayılan bildirim sesi kullanılır
+                      Telefonunuzun varsayılan bildirim sesi kullanılır
                     </span>
                   </div>
                   <button
@@ -801,24 +812,35 @@ export const PrayerTimes: React.FC = () => {
           {modalContent.message}
         </p>
         <div className="space-y-2">
-          {modalContent.showExactSettingsAction && (
+          {modalContent.settingsAction !== 'none' && (
             <button
               type="button"
               onClick={async () => {
+                const action = modalContent.settingsAction;
                 setShowModal(false);
-                await openExactAlarmSettings();
+                if (action === 'notifications') {
+                  await openAppNotificationSettings();
+                } else if (action === 'exact_alarm') {
+                  await openExactAlarmSettings();
+                }
               }}
-              className="w-full min-h-[44px] bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-xl text-sm active:scale-[0.98] transition-all"
+              className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm active:scale-[0.98] transition-all"
             >
-              Ayarlara Git
+              {modalContent.settingsAction === 'notifications'
+                ? 'Bildirim Ayarlarını Aç'
+                : 'Alarm Ayarlarını Aç'}
             </button>
           )}
           <button
             type="button"
             onClick={() => setShowModal(false)}
-            className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm active:scale-[0.98] transition-all"
+            className={`w-full min-h-[44px] font-semibold rounded-xl text-sm active:scale-[0.98] transition-all ${
+              modalContent.settingsAction !== 'none'
+                ? 'bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
           >
-            Anladım
+            {modalContent.settingsAction !== 'none' ? 'Kapat' : 'Anladım'}
           </button>
         </div>
       </PortalDialog>

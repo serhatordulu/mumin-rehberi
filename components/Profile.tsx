@@ -28,6 +28,7 @@ import {
     Upload
 } from './Icons';
 import { Capacitor } from '@capacitor/core';
+import { openAppNotificationSettings } from '../services/appSettingsBridge';
 import { IslamicInfographics } from './IslamicInfographics';
 import { DailyWorshipSummary } from './DailyWorshipSummary';
 import { useApp } from '../contexts/AppContext';
@@ -117,7 +118,12 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
         getNotificationVolumeLevel()
     );
     const [isTogglingEngagement, setIsTogglingEngagement] = useState(false);
-    const [feedbackDialog, setFeedbackDialog] = useState<{ title: string; message: string; isError?: boolean } | null>(null);
+    const [feedbackDialog, setFeedbackDialog] = useState<{
+        title: string;
+        message: string;
+        isError?: boolean;
+        settingsAction?: 'notifications';
+    } | null>(null);
     const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => getLastBackupAt());
     const [showBackupReminder, setShowBackupReminder] = useState<boolean>(() => shouldRemindMonthlyBackup());
     const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -209,8 +215,9 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                     setDailyEngagementEnabled(false);
                     setFeedbackDialog({
                         title: 'Bildirim İzni Gerekli',
-                        message: 'Günlük hatırlatıcıları açmak için cihaz ayarlarından bildirim izni vermeniz gerekmektedir.',
+                        message: 'Günlük hatırlatıcıları açabilmek için telefonunuzun uygulama bildirim ayarlarından izin vermeniz gerekir.',
                         isError: true,
+                        settingsAction: 'notifications',
                     });
                     return;
                 }
@@ -677,7 +684,7 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                                         Bildirim Sesi Seviyesi
                                     </h3>
                                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
-                                        Cihazınızın varsayılan bildirim sesi kullanılır
+                                        Telefonunuzun varsayılan bildirim sesi kullanılır
                                     </p>
                                 </div>
                             </div>
@@ -811,13 +818,31 @@ export const Profile: React.FC<ProfileProps> = ({ onBack }) => {
                             <p className="text-slate-600 dark:text-slate-400 text-sm mb-5 leading-relaxed">
                                 {feedbackDialog.message}
                             </p>
-                            <button
-                                type="button"
-                                onClick={() => setFeedbackDialog(null)}
-                                className="w-full min-h-[44px] py-2.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm"
-                            >
-                                Tamam
-                            </button>
+                            <div className="space-y-2">
+                                {feedbackDialog.settingsAction === 'notifications' && (
+                                    <button
+                                        type="button"
+                                        onClick={async () => {
+                                            setFeedbackDialog(null);
+                                            await openAppNotificationSettings();
+                                        }}
+                                        className="w-full min-h-[44px] py-2.5 rounded-[8px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm active:scale-[0.98] transition-all"
+                                    >
+                                        Bildirim Ayarlarını Aç
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => setFeedbackDialog(null)}
+                                    className={`w-full min-h-[44px] py-2.5 rounded-[8px] font-semibold text-sm ${
+                                        feedbackDialog.settingsAction
+                                            ? 'bg-warm-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    }`}
+                                >
+                                    {feedbackDialog.settingsAction ? 'Kapat' : 'Tamam'}
+                                </button>
+                            </div>
                         </>
                     )}
                 </PortalDialog>

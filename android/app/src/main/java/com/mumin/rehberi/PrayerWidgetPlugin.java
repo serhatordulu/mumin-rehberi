@@ -42,6 +42,11 @@ public class PrayerWidgetPlugin extends Plugin {
             ed.putString("tomorrow_aksam", call.getString("tomorrow_aksam", "--:--"));
             ed.putString("tomorrow_yatsi", call.getString("tomorrow_yatsi", "--:--"));
         }
+
+        String scheduleJson = call.getString("scheduleJson");
+        if (scheduleJson != null && !scheduleJson.isEmpty()) {
+            ed.putString("scheduleJson", scheduleJson);
+        }
         ed.apply();
 
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);

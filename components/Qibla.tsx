@@ -18,12 +18,14 @@ import {
   Target,
   Layers,
   RotateCcw,
-  Camera,
   Volume2,
   VolumeX,
 } from './Icons';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { useApp } from '../contexts/AppContext';
 import { PortalSheet } from './PortalOverlay';
+import { openAppPermissionsSettings, openDeviceLocationSettings } from '../services/appSettingsBridge';
 import compassStoneDialImg from '../src/assets/images/compass_stone_dial_1795957682173.jpg';
 import {
   KAABA_COORDS,
@@ -77,7 +79,70 @@ interface Vector3SensorLike {
 const ALIGN_TOLERANCE_DEG = 3.5;
 
 export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
-  const { location: appLocation, refreshLocation, openLocationPicker, vibrationEnabled, registerBackHandler } = useApp();
+  const { location: appLocation, refreshLocation, requestLocationPermission, openLocationPicker, vibrationEnabled, registerBackHandler } = useApp();
+  const didRequestQiblaLocRef = useRef(false);
+  const pendingSettingsRefreshRef = useRef(false);
+
+  const handleOpenLocationSettings = useCallback((issue?: string | null) => {
+    pendingSettingsRefreshRef.current = true;
+    if (issue === 'permission_denied') {
+      void openAppPermissionsSettings();
+    } else {
+      void openDeviceLocationSettings();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (didRequestQiblaLocRef.current) return;
+    if (appLocation.isFallback && !appLocation.error && !appLocation.loading) {
+      didRequestQiblaLocRef.current = true;
+      requestLocationPermission().catch(() => {});
+    }
+  }, [appLocation.isFallback, appLocation.error, appLocation.loading, requestLocationPermission]);
+
+  useEffect(() => {
+    const triggerResumeRefresh = () => {
+      if (!pendingSettingsRefreshRef.current) return;
+      pendingSettingsRefreshRef.current = false;
+      requestLocationPermission().catch(() => {});
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerResumeRefresh();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', triggerResumeRefresh);
+
+    let cancelled = false;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          triggerResumeRefresh();
+        }
+      })
+        .then((handle) => {
+          if (cancelled) {
+            void handle.remove();
+          } else {
+            listenerHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', triggerResumeRefresh);
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
+    };
+  }, [requestLocationPermission]);
 
   const [mode, setMode] = useState<QiblaMode>('compass');
   const [showCalibrationSheet, setShowCalibrationSheet] = useState(false);
@@ -158,12 +223,8 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
     [lat, lon, qiblaAngle, sunNow]
   );
 
-  // AR camera & alignment chime toggles
-  const [arEnabled, setArEnabled] = useState(false);
-  const [arError, setArError] = useState<string | null>(null);
+  // Alignment chime toggle
   const [chimeEnabled, setChimeEnabled] = useState(true);
-  const arVideoRef = useRef<HTMLVideoElement | null>(null);
-  const arStreamRef = useRef<MediaStream | null>(null);
   const chimeCtxRef = useRef<AudioContext | null>(null);
   const chimeEnabledRef = useRef(true);
 
@@ -211,60 +272,6 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
       }
     };
   }, []);
-
-  useEffect(() => {
-    const stopStream = () => {
-      if (arStreamRef.current) {
-        arStreamRef.current.getTracks().forEach((t) => t.stop());
-        arStreamRef.current = null;
-      }
-      if (arVideoRef.current) {
-        arVideoRef.current.srcObject = null;
-      }
-    };
-
-    if (!arEnabled || mode !== 'compass') {
-      stopStream();
-      return;
-    }
-
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setArError('Bu cihazda kamera desteği bulunamadı.');
-      setArEnabled(false);
-      return;
-    }
-
-    let cancelled = false;
-    setArError(null);
-
-    navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: 'environment' }, audio: false })
-      .then((stream) => {
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        arStreamRef.current = stream;
-        if (arVideoRef.current) {
-          arVideoRef.current.srcObject = stream;
-        }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const errName = (err as { name?: string })?.name || '';
-        setArError(
-          errName === 'NotAllowedError'
-            ? 'Kamera izni verilmedi. Tarayıcı/uygulama ayarlarından kamera iznini açabilirsiniz.'
-            : 'Arka kamera başlatılamadı.'
-        );
-        setArEnabled(false);
-      });
-
-    return () => {
-      cancelled = true;
-      stopStream();
-    };
-  }, [arEnabled, mode]);
 
   // Map mode state & refs
   const [mapLayer, setMapLayer] = useState<MapLayerType>('satellite');
@@ -573,7 +580,7 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
       setSensorSourceLabel('Pusula sensörü izni bekleniyor');
     } else if (typeof window === 'undefined') {
       setSensorStatus('unavailable');
-      setSensorSourceLabel('Cihazda pusula sensörü yok');
+      setSensorSourceLabel('Telefonda pusula sensörü yok');
     } else {
       setSensorStatus('initializing');
       setSensorSourceLabel('Sensör bağlanıyor');
@@ -930,23 +937,36 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
         </div>
         {/* Fallback Location Guidance Strip when GPS was denied/disabled */}
         {hasCoords && appLocation.isFallback && appLocation.error && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60">
-            <span className="text-[11px] font-medium text-amber-950 dark:text-amber-100 leading-snug">
-              Konum alınamadı — geçici olarak {appLocation.name} açısı kullanılıyor.
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60">
+            <span className="text-[11px] font-medium text-amber-950 dark:text-amber-100 leading-snug flex-1 min-w-[160px]">
+              {appLocation.issue === 'permission_denied'
+                ? `Konum izni kapalı — telefon uygulama ayarlarından açabilir veya ${appLocation.name} yerine şehir seçebilirsiniz.`
+                : `Telefon konumu alınamadı — geçici olarak ${appLocation.name} açısı kullanılıyor.`}
             </span>
-            <button
-              type="button"
-              onClick={() =>
-                openLocationPicker({
-                  reason: appLocation.issue ?? 'position_unavailable',
-                  subtitle: 'Kıble açısı için il ve ilçe seçin',
-                  highlightSearch: true,
-                })
-              }
-              className="min-h-[34px] px-2.5 rounded-[7px] bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 active:scale-95 transition-all"
-            >
-              Şehir Seç
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(appLocation.issue === 'permission_denied' || appLocation.issue === 'position_unavailable') && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenLocationSettings(appLocation.issue)}
+                  className="min-h-[34px] px-2.5 rounded-[7px] bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 active:scale-95 transition-all"
+                >
+                  {appLocation.issue === 'permission_denied' ? 'İzin Ayarları' : 'Konum Ayarları'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  openLocationPicker({
+                    reason: appLocation.issue ?? 'position_unavailable',
+                    subtitle: 'Kıble açısı için il ve ilçe seçin',
+                    highlightSearch: true,
+                  })
+                }
+                className="min-h-[34px] px-2.5 rounded-[7px] bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 active:scale-95 transition-all"
+              >
+                Şehir Seç
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -958,13 +978,21 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
             <AppIcon icon={MapPin} sizeName="xl" className="mx-auto text-rose-600 dark:text-rose-400" />
             <div>
               <p className="font-display text-lg font-medium text-slate-900 dark:text-slate-100 mb-1">
-                Konum Alınamadı
+                {appLocation.issue === 'permission_denied' ? 'Konum İzni Kapalı' : 'Konum Alınamadı'}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 {appLocation.error}
               </p>
             </div>
             <div className="flex flex-col gap-2">
+              {(appLocation.issue === 'permission_denied' || appLocation.issue === 'position_unavailable') && (
+                <button
+                  onClick={() => handleOpenLocationSettings(appLocation.issue)}
+                  className="w-full min-h-[44px] bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold"
+                >
+                  {appLocation.issue === 'permission_denied' ? 'Uygulama İzin Ayarlarını Aç' : 'Telefon Konum Ayarlarını Aç'}
+                </button>
+              )}
               <button
                 onClick={refreshLocation}
                 className="w-full min-h-[44px] bg-warm-200 dark:bg-slate-800 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-200"
@@ -988,29 +1016,13 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
         </div>
       ) : mode === 'compass' ? (
         <div className="flex-1 flex flex-col items-center px-4 pb-4 pt-1 min-h-0 overflow-y-auto no-scrollbar">
-          {/* AR & Chime Toolbar + Level Guidance */}
+          {/* Chime Toolbar + Level Guidance */}
           <div className="w-full max-w-xs shrink-0 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setArError(null);
-                  setArEnabled((v) => !v);
-                }}
-                className={`min-h-[36px] px-3 rounded-[8px] border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                  arEnabled
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-warm-50 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                <AppIcon icon={Camera} size={14} />
-                <span>{arEnabled ? 'Pusulaya Dön' : 'AR Kamera'}</span>
-              </button>
-
+            <div className="flex items-center justify-end">
               <button
                 type="button"
                 onClick={() => setChimeEnabled((v) => !v)}
-                className={`min-h-[36px] px-3 rounded-[8px] border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`min-h-[44px] px-3.5 rounded-[10px] border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                   chimeEnabled
                     ? 'bg-warm-50 dark:bg-slate-900 border-emerald-500/40 text-emerald-700 dark:text-emerald-400'
                     : 'bg-warm-100 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
@@ -1021,14 +1033,8 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
               </button>
             </div>
 
-            {arError && (
-              <div className="px-3 py-2 rounded-[8px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 text-center">
-                {arError}
-              </div>
-            )}
-
             <div className="min-h-[20px] flex items-center justify-center">
-              {sensorStatus === 'active-absolute' && !isLevel && !arEnabled && (
+              {sensorStatus === 'active-absolute' && !isLevel && (
                 <div className="flex items-center justify-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-medium py-0.5">
                   <AppIcon icon={Target} size={13} />
                   <span>Daha net ölçüm için telefonu yere paralel tutun ({tiltDeg}°)</span>
@@ -1037,64 +1043,8 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
             </div>
           </div>
 
-          {arEnabled ? (
-            /* AR Camera Qibla HUD Overlay */
-            <div className="shrink-0 my-auto w-full max-w-xs py-2">
-              <div
-                className={`relative w-full h-[272px] rounded-[16px] overflow-hidden bg-slate-950 border-2 transition-colors shadow-xl ${
-                  isAligned ? 'border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.45)]' : 'border-slate-700'
-                }`}
-              >
-                <video
-                  ref={arVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-b from-slate-950/50 via-transparent to-slate-950/70 pointer-events-none" />
-
-                {/* Top HUD */}
-                <div className="absolute top-3 inset-x-3 flex items-center justify-between text-[11px] font-mono text-white">
-                  <span className="px-2 py-1 rounded-[6px] bg-slate-950/75 backdrop-blur-sm">
-                    Yön: {Math.round(displayHeading)}°
-                  </span>
-                  <span className="px-2 py-1 rounded-[6px] bg-slate-950/75 backdrop-blur-sm text-gold-300">
-                    Kıble: {Math.round(qiblaAngle)}°
-                  </span>
-                </div>
-
-                {/* Center Alignment Reticle */}
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <div
-                    className={`w-24 h-24 rounded-full border-2 flex flex-col items-center justify-center transition-all ${
-                      isAligned
-                        ? 'bg-emerald-600/35 border-emerald-300 scale-105'
-                        : 'bg-slate-950/35 border-white/55'
-                    }`}
-                  >
-                    <AppIcon
-                      icon={KaabaIcon}
-                      size={28}
-                      className={isAligned ? 'text-white' : 'text-gold-300'}
-                    />
-                    <span className="text-[11px] font-semibold text-white mt-1">
-                      {isAligned ? 'Hizalandı' : signedDiff > 0 ? `Sağa ${absTurnDeg}°` : `Sola ${absTurnDeg}°`}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Bottom Hint */}
-                <div className="absolute bottom-3 inset-x-3 text-center">
-                  <span className="inline-block px-3 py-1 rounded-full bg-slate-950/75 backdrop-blur-sm text-[11px] font-medium text-white">
-                    {isAligned ? 'Kıble yönüne bakıyorsunuz' : 'Kamerayı ok yönüne doğru çevirin'}
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* Center Architectural Compass Dial */
-            <div className="shrink-0 my-auto flex items-center justify-center w-full pt-5 pb-4 relative">
+          {/* Center Architectural Compass Dial */}
+          <div className="shrink-0 my-auto flex items-center justify-center w-full pt-5 pb-4 relative">
             <div
               className="relative"
               style={{ width: 'min(66vw, 264px)', height: 'min(66vw, 264px)' }}
@@ -1249,8 +1199,8 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
                       </p>
                       <p className="text-xs text-slate-300 leading-relaxed max-w-[225px]">
                         {sensorStatus === 'permission-denied'
-                          ? 'Cihaz sensör izni kısıtlı veya kapalı görünüyor.'
-                          : 'Bu cihazda manyetik pusula sensörü bulunamadı veya yanıt vermiyor.'}
+                          ? 'Telefonunuzda pusula sensör izni kapalı görünüyor.'
+                          : 'Bu telefonda manyetik pusula sensörü bulunamadı veya yanıt vermiyor.'}
                       </p>
                       <button
                         onClick={() => setMode('map')}
@@ -1278,7 +1228,6 @@ export const Qibla: React.FC<QiblaProps> = ({ onBack }) => {
               )}
             </div>
           </div>
-          )}
 
           {/* Bottom Precision Readout */}
           <div className="shrink-0 w-full max-w-xs space-y-2">
