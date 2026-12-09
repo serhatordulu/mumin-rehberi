@@ -2,19 +2,23 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ASK_MAX_OUTPUT_TOKENS,
   DAILY_GEMINI_LIMIT,
+  GEMINI_FALLBACK_MODEL,
   GEMINI_MODEL,
   MAX_QUESTION_LENGTH,
-  ThinkingLevel,
   applySecurityAndCorsHeaders,
   buildConversationContents,
+  buildGeminiConfig,
   buildSystemInstruction,
   checkRateLimit,
   consumeDailyGeminiQuota,
   formatGeminiError,
   getAI,
+  isRetryableGeminiError,
   readJsonBody,
   sanitizeTopic,
   sendJson,
+  shouldFallbackGeminiModel,
+  sleepWithAbort,
 } from '../_lib/backendCore.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -85,19 +89,65 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   };
   req.on('close', onClose);
   res.on('close', onClose);
-  const timeoutTimer = setTimeout(() => controller.abort('timeout'), 30000);
+  const timeoutTimer = setTimeout(() => controller.abort('timeout'), 35000);
+  const conversationContents = buildConversationContents(rawQuestion, body?.history);
+  const systemInstruction = buildSystemInstruction(false, topic);
+
+  const askWithModel = (model: string, signal: AbortSignal) =>
+    ai.models.generateContent({
+      model,
+      contents: conversationContents,
+      config: buildGeminiConfig(model, {
+        systemInstruction,
+        maxOutputTokens: ASK_MAX_OUTPUT_TOKENS,
+        abortSignal: signal,
+      }),
+    });
+
+  const primaryAttemptController = new AbortController();
+  const onOverallAbort = () =>
+    primaryAttemptController.abort(controller.signal.reason || 'aborted');
+  controller.signal.addEventListener('abort', onOverallAbort, { once: true });
+  const primaryTimer = setTimeout(() => {
+    primaryAttemptController.abort('primary_timeout');
+  }, 18000);
 
   try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: buildConversationContents(rawQuestion, body?.history),
-      config: {
-        systemInstruction: buildSystemInstruction(false, topic),
-        maxOutputTokens: ASK_MAX_OUTPUT_TOKENS,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        abortSignal: controller.signal,
-      },
-    });
+    let response;
+    try {
+      response = await askWithModel(GEMINI_MODEL, primaryAttemptController.signal);
+    } catch (primaryError) {
+      clearTimeout(primaryTimer);
+      if (
+        clientClosed ||
+        controller.signal.reason === 'client_closed' ||
+        controller.signal.reason === 'timeout'
+      ) {
+        throw primaryError;
+      }
+
+      const timedOutPrimary = primaryAttemptController.signal.reason === 'primary_timeout';
+      const canFallbackModel =
+        GEMINI_FALLBACK_MODEL &&
+        GEMINI_FALLBACK_MODEL !== GEMINI_MODEL &&
+        (timedOutPrimary || shouldFallbackGeminiModel(primaryError));
+
+      if (canFallbackModel) {
+        console.warn(
+          `Gemini ask fallback (${GEMINI_MODEL} -> ${GEMINI_FALLBACK_MODEL}):`,
+          timedOutPrimary ? 'primary_timeout' : formatGeminiError(primaryError).reason
+        );
+        response = await askWithModel(GEMINI_FALLBACK_MODEL, controller.signal);
+      } else if (isRetryableGeminiError(primaryError)) {
+        await sleepWithAbort(600, controller.signal);
+        response = await askWithModel(GEMINI_MODEL, controller.signal);
+      } else {
+        throw primaryError;
+      }
+    } finally {
+      clearTimeout(primaryTimer);
+      controller.signal.removeEventListener('abort', onOverallAbort);
+    }
 
     const text = response.text?.trim();
     if (!text) {

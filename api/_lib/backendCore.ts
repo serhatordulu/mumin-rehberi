@@ -1,7 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
-export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+export const GEMINI_MODEL = (process.env.GEMINI_MODEL || '').replace(/^['"]|['"]$/g, '').trim() || 'gemini-4-hydrogen';
+export const GEMINI_FALLBACK_MODEL =
+  (process.env.GEMINI_FALLBACK_MODEL || '').replace(/^['"]|['"]$/g, '').trim() ||
+  'gemini-3.1-flash-lite';
 export const MAX_QUESTION_LENGTH = 1500;
 export const MAX_TOPIC_LENGTH = 60;
 export const GOLD_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -299,7 +302,7 @@ export const readJsonBody = async (
 };
 
 export const getAI = (): GoogleGenAI | null => {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = (process.env.GEMINI_API_KEY || '').replace(/^['"]|['"]$/g, '').trim();
   if (!apiKey || apiKey === 'undefined' || apiKey === 'null') {
     return null;
   }
@@ -422,7 +425,53 @@ export const formatGeminiError = (
 
 export const isRetryableGeminiError = (error: unknown): boolean => {
   const formatted = formatGeminiError(error);
-  return formatted.status === 503 || formatted.status === 502;
+  return (
+    formatted.reason !== 'service_unavailable' &&
+    (formatted.status === 503 || formatted.status === 502 || formatted.status === 504)
+  );
+};
+
+export const shouldFallbackGeminiModel = (error: unknown): boolean => {
+  const formatted = formatGeminiError(error);
+  return (
+    formatted.reason !== 'service_unavailable' &&
+    (formatted.status === 503 ||
+      formatted.status === 502 ||
+      formatted.status === 504 ||
+      formatted.status === 404 ||
+      formatted.status === 429)
+  );
+};
+
+export const buildGeminiConfig = (
+  model: string,
+  options: {
+    systemInstruction: string;
+    maxOutputTokens: number;
+    abortSignal: AbortSignal;
+  }
+) => {
+  const config: {
+    systemInstruction: string;
+    maxOutputTokens: number;
+    abortSignal: AbortSignal;
+    thinkingConfig?: { thinkingLevel: ThinkingLevel };
+  } = {
+    systemInstruction: options.systemInstruction,
+    maxOutputTokens: options.maxOutputTokens,
+    abortSignal: options.abortSignal,
+  };
+
+  if (
+    model === 'gemini-4-hydrogen' ||
+    model === 'gemini-4-neon' ||
+    model === 'gemini-4-argon' ||
+    model === 'gemini-4-carbon'
+  ) {
+    config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  }
+
+  return config;
 };
 
 export const sleepWithAbort = (ms: number, signal: AbortSignal): Promise<void> =>

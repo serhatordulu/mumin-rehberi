@@ -179,6 +179,28 @@ const AppContent: React.FC = () => {
           alreadyPromptedLocation = false;
         }
 
+        const waitForActiveSettle = async (delayMs: number) => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            await new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                document.removeEventListener('visibilitychange', onVis);
+                resolve();
+              };
+              const onVis = () => {
+                if (document.visibilityState === 'visible') finish();
+              };
+              document.addEventListener('visibilitychange', onVis);
+              setTimeout(finish, 4000);
+            });
+          }
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+        };
+
         if (!alreadyPromptedNotif) {
           try {
             localStorage.setItem('notif_permission_requested', 'true');
@@ -186,6 +208,7 @@ const AppContent: React.FC = () => {
             const perm = await LocalNotifications.checkPermissions();
             if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') {
               await NotificationService.requestPermissions();
+              await waitForActiveSettle(450);
             }
           } catch {
             // Ignore permission prompt errors
@@ -195,7 +218,11 @@ const AppContent: React.FC = () => {
         if (!alreadyPromptedLocation) {
           try {
             localStorage.setItem('location_permission_requested', 'true');
-            await requestLocationPermission().catch(() => {});
+            const locRes = await requestLocationPermission({ maxCoordWaitMs: 2500 }).catch(() => null);
+            if (locRes && !locRes.permissionGranted && !localStorage.getItem('user_location')) {
+              localStorage.setItem('location_onboarding_skipped', 'true');
+            }
+            await waitForActiveSettle(350);
           } catch {
             // Ignore location errors
           }

@@ -1,21 +1,22 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   DAILY_GEMINI_LIMIT,
+  GEMINI_FALLBACK_MODEL,
   GEMINI_MODEL,
   MAX_QUESTION_LENGTH,
   STREAM_MAX_OUTPUT_TOKENS,
-  ThinkingLevel,
   applySecurityAndCorsHeaders,
   buildConversationContents,
+  buildGeminiConfig,
   buildSystemInstruction,
   checkRateLimit,
   consumeDailyGeminiQuota,
   formatGeminiError,
   getAI,
-  isRetryableGeminiError,
   readJsonBody,
   sanitizeTopic,
   sendJson,
+  shouldFallbackGeminiModel,
   sleepWithAbort,
 } from '../_lib/backendCore.js';
 
@@ -121,23 +122,43 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
   }, 5500);
 
-  const runFallbackGenerate = async () => {
+  const runFallbackGenerate = async (tryPrimaryFirst: boolean) => {
+    const hasDistinctFallback =
+      Boolean(GEMINI_FALLBACK_MODEL) && GEMINI_FALLBACK_MODEL !== GEMINI_MODEL;
+    const candidateModels = hasDistinctFallback
+      ? tryPrimaryFirst
+        ? [GEMINI_MODEL, GEMINI_FALLBACK_MODEL]
+        : [GEMINI_FALLBACK_MODEL]
+      : [GEMINI_MODEL, GEMINI_MODEL];
+
     let lastErr: unknown = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let i = 0; i < candidateModels.length; i++) {
+      const targetModel = candidateModels[i];
       if (clientClosed || clientController.signal.aborted) return;
-      if (attempt > 0) {
-        await sleepWithAbort(900, clientController.signal);
+      if (i > 0) {
+        if (targetModel !== GEMINI_MODEL) {
+          console.warn(
+            `Gemini stream fallback (${GEMINI_MODEL} -> ${targetModel}):`,
+            lastErr ? formatGeminiError(lastErr).reason : 'fallback'
+          );
+        } else {
+          await sleepWithAbort(700, clientController.signal);
+        }
+      } else if (!hasDistinctFallback || targetModel !== GEMINI_MODEL) {
+        if (targetModel !== GEMINI_MODEL) {
+          console.warn(`Gemini stream fallback (${GEMINI_MODEL} -> ${targetModel})`);
+        }
       }
+
       try {
         const fallbackResponse = await ai.models.generateContent({
-          model: GEMINI_MODEL,
+          model: targetModel,
           contents: conversationContents,
-          config: {
+          config: buildGeminiConfig(targetModel, {
             systemInstruction,
             maxOutputTokens: STREAM_MAX_OUTPUT_TOKENS,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             abortSignal: clientController.signal,
-          },
+          }),
         });
         const fallbackText = fallbackResponse.text?.trim();
         if (!clientClosed && !res.writableEnded) {
@@ -154,7 +175,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       } catch (err) {
         lastErr = err;
-        if (!isRetryableGeminiError(err) || attempt === 1) {
+        if (!shouldFallbackGeminiModel(err) || i === candidateModels.length - 1) {
           throw err;
         }
       }
@@ -166,12 +187,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const responseStream = await ai.models.generateContentStream({
       model: GEMINI_MODEL,
       contents: conversationContents,
-      config: {
+      config: buildGeminiConfig(GEMINI_MODEL, {
         systemInstruction,
         maxOutputTokens: STREAM_MAX_OUTPUT_TOKENS,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         abortSignal: streamAttemptController.signal,
-      },
+      }),
     });
 
     for await (const chunk of responseStream) {
@@ -193,7 +213,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     if (!clientClosed && !res.writableEnded) {
       if (!emittedText) {
-        await runFallbackGenerate();
+        await runFallbackGenerate(true);
       } else {
         res.write('data: [DONE]\n\n');
         res.end();
@@ -209,15 +229,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    const timedOutFirstChunk = streamAttemptController.signal.reason === 'first_chunk_timeout';
     const shouldFallbackOnTransient =
       !emittedText &&
-      (streamAttemptController.signal.reason === 'first_chunk_timeout' ||
-        isRetryableGeminiError(error));
+      clientController.signal.reason !== 'timeout' &&
+      (timedOutFirstChunk || shouldFallbackGeminiModel(error));
 
     if (shouldFallbackOnTransient) {
       try {
-        await sleepWithAbort(600, clientController.signal);
-        await runFallbackGenerate();
+        await runFallbackGenerate(timedOutFirstChunk);
         return;
       } catch (fallbackErr) {
         if (clientClosed || clientController.signal.reason === 'client_closed') {

@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { AppTab, ThemeMode, Coordinates, LocationState, SavedLocationEntry, LocationIssueReason } from '../types';
 import { TURKEY_CITIES, City, normalizeTurkishSearch, findNearestCity } from '../data/turkey_data';
 import { fetchDiyanetDistricts } from '../services/prayerService';
+import { requestNativeLocationPermission } from '../services/appSettingsBridge';
 import { useKeyboardViewport } from '../hooks/useKeyboardViewport';
 
 export interface OpenLocationPickerOptions {
@@ -22,7 +24,7 @@ interface AppContextType {
     location: LocationState;
     recentLocations: SavedLocationEntry[];
     refreshLocation: () => void;
-    requestLocationPermission: () => Promise<{ status: 'granted' | LocationIssueReason; locationName?: string }>;
+    requestLocationPermission: (options?: { maxCoordWaitMs?: number }) => Promise<{ status: 'granted' | LocationIssueReason; locationName?: string; permissionGranted?: boolean }>;
     setManualLocation: (city: City, district: string, diyanetDistrictId?: string) => Promise<boolean>;
     selectRecentLocation: (entry: SavedLocationEntry) => void;
     locationPickerOpen: boolean;
@@ -82,6 +84,29 @@ const mapGeolocationError = (err?: GeolocationPositionError | null): { reason: L
         message: 'Telefonunuzun konum (GPS) servisi kapalı veya sinyal alınamıyor. Konumu açıp tekrar deneyebilir ya da şehrinizi seçebilirsiniz.'
     };
 };
+
+const requestGeolocationCoords = (): Promise<GeolocationPosition> =>
+    new Promise((resolve, reject) => {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+            reject(null);
+            return;
+        }
+        navigator.geolocation.getCurrentPosition(
+            resolve,
+            (err) => {
+                if (err?.code === 1) {
+                    reject(err);
+                    return;
+                }
+                navigator.geolocation.getCurrentPosition(
+                    resolve,
+                    reject,
+                    { enableHighAccuracy: false, timeout: 6500, maximumAge: 300000 }
+                );
+            },
+            { enableHighAccuracy: true, timeout: 6500, maximumAge: 60000 }
+        );
+    });
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     // --- STATE ---
@@ -426,6 +451,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
         }
 
+        let onboardingCompleted = true;
+        try {
+            onboardingCompleted = localStorage.getItem('has_seen_onboarding') === 'true';
+        } catch {
+            onboardingCompleted = true;
+        }
+        if (!onboardingCompleted) {
+            return;
+        }
+
         openLocationPicker({
             reason,
             subtitle: 'Otomatik konum alınamadı — il ve ilçenizi seçin',
@@ -444,6 +479,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             name: isInitialLoad ? prev.name : "Konum Güncelleniyor..."
         }));
 
+        if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+            const nativePerm = await requestNativeLocationPermission();
+            if (reqId !== locationRequestIdRef.current) return;
+            if (nativePerm && nativePerm.status !== 'granted') {
+                handleLocationFailure(
+                    'permission_denied',
+                    'Konum izni kapalı. Telefonunuzun uygulama izin ayarlarından konum iznini açabilir veya şehrinizi seçebilirsiniz.',
+                    isInitialLoad
+                );
+                return;
+            }
+            if (nativePerm && nativePerm.servicesEnabled === false) {
+                handleLocationFailure(
+                    'position_unavailable',
+                    'Telefonunuzun konum (GPS) servisi kapalı görünüyor. Konumu açıp tekrar deneyebilir ya da şehrinizi seçebilirsiniz.',
+                    isInitialLoad
+                );
+                return;
+            }
+        }
+
         if (!navigator.geolocation) {
             if (reqId !== locationRequestIdRef.current) return;
             handleLocationFailure(
@@ -454,43 +510,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return;
         }
 
-        navigator.geolocation.getCurrentPosition(
-            async (position) => {
-                if (reqId !== locationRequestIdRef.current) return;
-                const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
-                const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
-                if (reqId !== locationRequestIdRef.current) return;
-                saveAndApplyLocation({
-                    ...resolved,
-                    coords,
-                    loading: false,
-                    error: null,
-                    issue: null,
-                    isFallback: false
-                });
-                setLocationIssueReason(null);
-                setLocationPickerHighlightSearch(false);
-                setLocationPickerOpen(false);
-            },
-            (err) => {
-                if (reqId !== locationRequestIdRef.current) return;
-                const { reason, message } = mapGeolocationError(err);
-                handleLocationFailure(reason, message, isInitialLoad);
-            },
-            { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-        );
+        try {
+            const position = await requestGeolocationCoords();
+            if (reqId !== locationRequestIdRef.current) return;
+            const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+            const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
+            if (reqId !== locationRequestIdRef.current) return;
+            saveAndApplyLocation({
+                ...resolved,
+                coords,
+                loading: false,
+                error: null,
+                issue: null,
+                isFallback: false
+            });
+            setLocationIssueReason(null);
+            setLocationPickerHighlightSearch(false);
+            setLocationPickerOpen(false);
+        } catch (err) {
+            if (reqId !== locationRequestIdRef.current) return;
+            const { reason, message } = mapGeolocationError(err as GeolocationPositionError | null);
+            handleLocationFailure(reason, message, isInitialLoad);
+        }
     }, [saveAndApplyLocation, handleLocationFailure]);
 
-    const requestLocationPermission = useCallback(async (): Promise<{
+    const requestLocationPermission = useCallback(async (options?: { maxCoordWaitMs?: number }): Promise<{
         status: 'granted' | LocationIssueReason;
         locationName?: string;
+        permissionGranted?: boolean;
     }> => {
         const reqId = ++locationRequestIdRef.current;
         try {
             localStorage.setItem('location_permission_requested', 'true');
-            localStorage.removeItem('location_onboarding_skipped');
         } catch {
             // Storage unavailable
+        }
+
+        let nativeGranted = false;
+        if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+            const nativePerm = await requestNativeLocationPermission();
+            if (nativePerm) {
+                if (nativePerm.status !== 'granted') {
+                    const deniedMsg = 'Konum izni kapalı. Telefonunuzun uygulama izin ayarlarından konum iznini açabilir veya şehrinizi seçebilirsiniz.';
+                    if (reqId === locationRequestIdRef.current) {
+                        setLocation(prev => ({
+                            ...prev,
+                            name: prev.coords ? prev.name : "İstanbul (Merkez)",
+                            city: prev.coords ? prev.city : "İstanbul",
+                            district: prev.coords ? prev.district : "İstanbul (Merkez)",
+                            diyanetCityId: prev.coords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
+                            diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
+                            coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
+                            loading: false,
+                            error: deniedMsg,
+                            issue: 'permission_denied',
+                            isFallback: !prev.coords || prev.isFallback
+                        }));
+                    }
+                    return { status: 'permission_denied', permissionGranted: false };
+                }
+
+                nativeGranted = true;
+                try {
+                    localStorage.removeItem('location_onboarding_skipped');
+                } catch {
+                    // Storage unavailable
+                }
+
+                if (nativePerm.servicesEnabled === false) {
+                    const gpsOffMsg = 'Telefonunuzun konum (GPS) servisi kapalı veya sinyal alınamıyor. Konumu açıp tekrar deneyebilir ya da şehrinizi seçebilirsiniz.';
+                    if (reqId === locationRequestIdRef.current) {
+                        setLocation(prev => ({
+                            ...prev,
+                            name: prev.coords ? prev.name : "İstanbul (Merkez)",
+                            city: prev.coords ? prev.city : "İstanbul",
+                            district: prev.coords ? prev.district : "İstanbul (Merkez)",
+                            diyanetCityId: prev.coords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
+                            diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
+                            coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
+                            loading: false,
+                            error: gpsOffMsg,
+                            issue: 'position_unavailable',
+                            isFallback: !prev.coords || prev.isFallback
+                        }));
+                    }
+                    return { status: 'position_unavailable', permissionGranted: true };
+                }
+            }
         }
 
         if (!navigator.geolocation) {
@@ -507,56 +613,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 issue: 'unsupported',
                 isFallback: !prev.coords || prev.isFallback
             }));
-            return { status: 'unsupported' };
+            return { status: 'unsupported', permissionGranted: nativeGranted };
         }
 
         setLocation(prev => ({ ...prev, loading: true, error: null, issue: null }));
 
-        return await new Promise((resolve) => {
-            navigator.geolocation.getCurrentPosition(
-                async (position) => {
-                    if (reqId !== locationRequestIdRef.current) {
-                        resolve({ status: 'granted' });
-                        return;
-                    }
-                    const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
-                    const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
-                    if (reqId !== locationRequestIdRef.current) {
-                        resolve({ status: 'granted', locationName: resolved.name });
-                        return;
-                    }
-                    saveAndApplyLocation({
-                        ...resolved,
-                        coords,
+        const coordPromise: Promise<{
+            status: 'granted' | LocationIssueReason;
+            locationName?: string;
+            permissionGranted?: boolean;
+        }> = (async () => {
+            try {
+                const position = await requestGeolocationCoords();
+                if (reqId !== locationRequestIdRef.current) {
+                    return { status: 'granted', permissionGranted: true };
+                }
+                const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+                const resolved = await getCityInfoFromCoords(coords.latitude, coords.longitude);
+                if (reqId !== locationRequestIdRef.current) {
+                    return { status: 'granted', locationName: resolved.name, permissionGranted: true };
+                }
+                saveAndApplyLocation({
+                    ...resolved,
+                    coords,
+                    loading: false,
+                    error: null,
+                    issue: null,
+                    isFallback: false
+                });
+                return { status: 'granted', locationName: resolved.name, permissionGranted: true };
+            } catch (err) {
+                const { reason, message } = mapGeolocationError(err as GeolocationPositionError | null);
+                const permGranted = nativeGranted || reason !== 'permission_denied';
+                if (reqId === locationRequestIdRef.current) {
+                    setLocation(prev => ({
+                        ...prev,
+                        name: prev.coords ? prev.name : "İstanbul (Merkez)",
+                        city: prev.coords ? prev.city : "İstanbul",
+                        district: prev.coords ? prev.district : "İstanbul (Merkez)",
+                        diyanetCityId: prev.coords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
+                        diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
+                        coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
                         loading: false,
-                        error: null,
-                        issue: null,
-                        isFallback: false
-                    });
-                    resolve({ status: 'granted', locationName: resolved.name });
-                },
-                (err) => {
-                    const { reason, message } = mapGeolocationError(err);
-                    if (reqId === locationRequestIdRef.current) {
-                        setLocation(prev => ({
-                            ...prev,
-                            name: prev.coords ? prev.name : "İstanbul (Merkez)",
-                            city: prev.coords ? prev.city : "İstanbul",
-                            district: prev.coords ? prev.district : "İstanbul (Merkez)",
-                            diyanetCityId: prev.coords ? prev.diyanetCityId : DEFAULT_ISTANBUL_CITY_ID,
-                            diyanetDistrictId: prev.coords ? prev.diyanetDistrictId : DEFAULT_ISTANBUL_DISTRICT_ID,
-                            coords: prev.coords ?? { latitude: 41.0082, longitude: 28.9784 },
-                            loading: false,
-                            error: message,
-                            issue: reason,
-                            isFallback: !prev.coords || prev.isFallback
-                        }));
-                    }
-                    resolve({ status: reason });
-                },
-                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-            );
-        });
+                        error: message,
+                        issue: reason,
+                        isFallback: !prev.coords || prev.isFallback
+                    }));
+                }
+                return { status: reason, permissionGranted: permGranted };
+            }
+        })();
+
+        if (nativeGranted && options?.maxCoordWaitMs && options.maxCoordWaitMs > 0) {
+            return await Promise.race([
+                coordPromise,
+                new Promise<{ status: 'granted'; permissionGranted: true }>((resolve) => {
+                    setTimeout(() => resolve({ status: 'granted', permissionGranted: true }), options.maxCoordWaitMs);
+                })
+            ]);
+        }
+
+        return await coordPromise;
     }, [saveAndApplyLocation]);
 
     const setManualLocation = useCallback(async (city: City, district: string, diyanetDistrictId?: string) => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -25,8 +25,34 @@ import {
     Shield,
 } from './Icons';
 import { NotificationService, ExactAlarmStatus } from '../services/notificationService';
-import { openAppNotificationSettings, openAppPermissionsSettings } from '../services/appSettingsBridge';
+import {
+    checkNativeLocationPermission,
+    openAppNotificationSettings,
+    openAppPermissionsSettings,
+} from '../services/appSettingsBridge';
 import { useApp } from '../contexts/AppContext';
+
+const waitForActiveAndSettle = async (delayMs: number): Promise<void> => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                document.removeEventListener('visibilitychange', onVis);
+                resolve();
+            };
+            const onVis = () => {
+                if (document.visibilityState === 'visible') finish();
+            };
+            document.addEventListener('visibilitychange', onVis);
+            setTimeout(finish, 4000);
+        });
+    }
+    if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+};
 
 interface OnboardingProps {
     onComplete: () => void;
@@ -118,6 +144,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
 
     const [step, setStep] = useState(0);
     const [isBusy, setIsBusy] = useState(false);
+    const pendingLocationSettingsRefreshRef = useRef(false);
+    const locationPermissionGrantedRef = useRef(false);
 
     // İzin durumları
     const [notifStatus, setNotifStatus] = useState<'granted' | 'prompt' | 'denied'>('prompt');
@@ -165,11 +193,33 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
 
         if (!location.isFallback && location.coords) {
             setLocationStatus((prev) => (prev === 'granted' ? 'granted' : 'manual'));
-        } else if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+            return;
+        }
+
+        if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+            const nativeLoc = await checkNativeLocationPermission();
+            if (nativeLoc) {
+                if (nativeLoc.status === 'granted') {
+                    locationPermissionGrantedRef.current = true;
+                    setLocationStatus((prev) => (prev === 'granted' ? 'granted' : 'prompt'));
+                } else if (nativeLoc.status === 'denied') {
+                    setLocationStatus('denied');
+                } else {
+                    setLocationStatus('prompt');
+                }
+                return;
+            }
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
             try {
                 const res = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
-                if (res.state === 'granted') setLocationStatus('granted');
-                else if (res.state === 'denied') setLocationStatus('denied');
+                if (res.state === 'denied') {
+                    setLocationStatus('denied');
+                } else if (res.state === 'granted') {
+                    locationPermissionGrantedRef.current = true;
+                    setLocationStatus((prev) => (prev === 'denied' ? 'prompt' : prev));
+                }
             } catch {
                 // permissions.query desteklenmiyor olabilir
             }
@@ -187,6 +237,19 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
         CapacitorApp.addListener('appStateChange', (state) => {
             if (state.isActive && mounted) {
                 refreshPermissionStates();
+                if (pendingLocationSettingsRefreshRef.current) {
+                    pendingLocationSettingsRefreshRef.current = false;
+                    requestLocationPermission()
+                        .then((res) => {
+                            if (!mounted) return;
+                            if (res.permissionGranted) {
+                                locationPermissionGrantedRef.current = true;
+                            }
+                            if (res.status === 'granted') setLocationStatus('granted');
+                            else if (res.status === 'permission_denied') setLocationStatus('denied');
+                        })
+                        .catch(() => {});
+                }
             }
         }).then((h) => {
             if (mounted) handle = h;
@@ -196,13 +259,13 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
             mounted = false;
             handle?.remove();
         };
-    }, [refreshPermissionStates]);
+    }, [refreshPermissionStates, requestLocationPermission]);
 
     const finishOnboarding = useCallback(() => {
         try {
             localStorage.setItem('has_seen_onboarding', 'true');
             localStorage.setItem('permission_explained', 'true');
-            if (!localStorage.getItem('user_location')) {
+            if (!localStorage.getItem('user_location') && !locationPermissionGrantedRef.current) {
                 localStorage.setItem('location_onboarding_skipped', 'true');
             }
         } catch {
@@ -299,8 +362,11 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
         return true;
     };
 
-    const handleRequestLocation = async (): Promise<boolean> => {
-        const res = await requestLocationPermission();
+    const handleRequestLocation = async (maxCoordWaitMs?: number): Promise<boolean> => {
+        const res = await requestLocationPermission(maxCoordWaitMs ? { maxCoordWaitMs } : undefined);
+        if (res.permissionGranted) {
+            locationPermissionGrantedRef.current = true;
+        }
         if (res.status === 'granted') {
             setLocationStatus('granted');
             return true;
@@ -316,10 +382,12 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
         try {
             if (notifStatus !== 'granted') {
                 await handleRequestNotification();
+                await waitForActiveAndSettle(450);
             }
 
             if (locationStatus !== 'granted' && locationStatus !== 'manual') {
-                await handleRequestLocation();
+                await handleRequestLocation(2500);
+                await waitForActiveAndSettle(350);
             }
 
             if (alarmStatus !== 'granted' && alarmStatus !== 'web_ready') {
@@ -540,45 +608,84 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                                             </span>
                                         </button>
 
-                                        {/* Satır 3: Konum & Şehir */}
+                                        {/* Satır 3: Konum İzni & Şehir */}
                                         <div className="min-h-[60px] px-4 py-2.5 sm:px-6 sm:py-3 flex items-center justify-between gap-2.5">
                                             <button
                                                 type="button"
-                                                onClick={locationStatus === 'denied' ? openAppPermissionsSettings : handleRequestLocation}
+                                                onClick={() => {
+                                                    if (locationStatus === 'denied') {
+                                                        pendingLocationSettingsRefreshRef.current = true;
+                                                        void openAppPermissionsSettings();
+                                                    } else {
+                                                        void handleRequestLocation();
+                                                    }
+                                                }}
                                                 disabled={isBusy || location.loading}
-                                                className="flex items-center gap-3 min-w-0 flex-1 text-left min-h-[44px]"
+                                                className="flex items-center justify-between gap-2.5 min-w-0 flex-1 text-left min-h-[44px]"
                                             >
-                                                <div className="w-9 h-9 rounded-[9px] bg-emerald-50 dark:bg-emerald-900/35 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                                                    <AppIcon
-                                                        icon={location.loading ? Loader2 : MapPin}
-                                                        size={18}
-                                                        className={location.loading ? 'animate-spin' : ''}
-                                                    />
-                                                </div>
-                                                <div className="min-w-0">
-                                                    <h3 className="text-[13px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
-                                                        Konum &amp; Şehir
-                                                    </h3>
-                                                    <p
-                                                        className={`text-[11px] sm:text-xs leading-snug mt-0.5 truncate ${
-                                                            locationReady
-                                                                ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                                                                : locationStatus === 'denied'
-                                                                    ? 'text-amber-700 dark:text-amber-300'
-                                                                    : 'text-slate-600 dark:text-slate-400'
-                                                        }`}
-                                                    >
-                                                        {location.loading
-                                                            ? 'Konum alınıyor...'
-                                                            : locationStatus === 'granted'
-                                                                ? `Konum Alındı · ${location.name}`
-                                                                : locationStatus === 'manual'
-                                                                    ? `Seçili Şehir · ${location.name}`
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <div className="w-9 h-9 rounded-[9px] bg-emerald-50 dark:bg-emerald-900/35 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                                                        <AppIcon
+                                                            icon={location.loading ? Loader2 : MapPin}
+                                                            size={18}
+                                                            className={location.loading ? 'animate-spin' : ''}
+                                                        />
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <h3 className="text-[13px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+                                                            Konum İzni
+                                                        </h3>
+                                                        <p
+                                                            className={`text-[11px] sm:text-xs leading-snug mt-0.5 truncate ${
+                                                                locationReady
+                                                                    ? 'text-emerald-700 dark:text-emerald-400 font-medium'
                                                                     : locationStatus === 'denied'
-                                                                        ? 'İzin kapalı — Ayarları aç veya şehir seç'
-                                                                        : `Geçici: ${location.name}`}
-                                                    </p>
+                                                                        ? 'text-amber-700 dark:text-amber-300'
+                                                                        : 'text-slate-600 dark:text-slate-400'
+                                                            }`}
+                                                        >
+                                                            {location.loading
+                                                                ? 'Konum alınıyor...'
+                                                                : locationStatus === 'granted'
+                                                                    ? `Konum Alındı · ${location.name}`
+                                                                    : locationStatus === 'manual'
+                                                                        ? `Seçili Şehir · ${location.name}`
+                                                                        : locationStatus === 'denied'
+                                                                            ? 'İzin kapalı — Ayarları aç veya şehir seç'
+                                                                            : 'Otomatik konum için dokunun'}
+                                                        </p>
+                                                    </div>
                                                 </div>
+
+                                                <span
+                                                    className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 whitespace-nowrap ${
+                                                        locationReady
+                                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                                            : locationStatus === 'denied'
+                                                                ? 'text-amber-700 dark:text-amber-300'
+                                                                : 'text-slate-500 dark:text-slate-400'
+                                                    }`}
+                                                >
+                                                    <AppIcon
+                                                        icon={
+                                                            locationReady
+                                                                ? CheckCircle2
+                                                                : locationStatus === 'denied'
+                                                                    ? AlertTriangle
+                                                                    : MapPin
+                                                        }
+                                                        size={14}
+                                                    />
+                                                    <span>
+                                                        {locationStatus === 'granted'
+                                                            ? 'Aktif'
+                                                            : locationStatus === 'manual'
+                                                                ? 'Seçildi'
+                                                                : locationStatus === 'denied'
+                                                                    ? 'Ayarları Aç'
+                                                                    : 'İzin Ver'}
+                                                    </span>
+                                                </span>
                                             </button>
 
                                             <button
@@ -589,9 +696,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                                                     })
                                                 }
                                                 disabled={isBusy}
-                                                className="min-h-[44px] px-3 rounded-[9px] bg-warm-200/80 dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+                                                className="min-h-[40px] px-2.5 rounded-[8px] border border-slate-200/90 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 text-xs font-medium inline-flex items-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
                                             >
-                                                <AppIcon icon={MapPin} size={13} className="text-emerald-700 dark:text-emerald-400" />
                                                 <span>Şehir Seç</span>
                                             </button>
                                         </div>
